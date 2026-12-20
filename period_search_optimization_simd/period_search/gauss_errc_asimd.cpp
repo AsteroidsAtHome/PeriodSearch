@@ -1,6 +1,7 @@
 #define SWAP(a,b) {temp=(a);(a)=(b);(b)=temp;}
 
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <vector>
 #include <string.h>
@@ -37,52 +38,53 @@ __attribute__((__target__("arch=armv8-a+simd")))
 */
 void CalcStrategyAsimd::gauss_errc(struct globals& gl, const int n, std::vector<double>& b, int &error)
 {
-	//int *indxc,  *indxr, *ipiv;
 	int i, icol = 0, irow = 0, j, k, l, ll;
 	double big, dum, pivinv, temp;
 
 	auto& a = gl.covar;
 
-	//indxc = vector_int(n + 1);
-	std::vector<int> indxc(n + 1 + 1, 0);
-	//indxr = vector_int(n + 1);
-	std::vector<int> indxr(n + 1 + 1, 0);
-	//ipiv = vector_int(n + 1);
-	//memset(ipiv, 0, n * sizeof(int));
-	std::vector<int> ipiv(n + 1 + 1, 0);
+	std::vector<int> indxc(n + 1), indxr(n + 1);
+	std::vector<std::uint64_t> used(n, 0);
 
 	for (i = 1; i <= n; i++)
 	{
+		// Select the last row containing the largest magnitude. Mask used
+		// columns with -1 so that even a zero pivot remains eligible.
 		big = 0.0;
-		for (j = 0; j < n; j++) //* 1 -> 0
+		for (j = 0; j < n; ++j)
 		{
-			if (ipiv[j] != 1)
-			{
-				for (k = 0; k < n; k++) //* 1 -> 0
-				{
+			if (used[j])
+				continue;
 
-					if (ipiv[k] == 0)
-					{
-						if (fabs(a[j][k]) >= big)
-						{
-							big = fabs(a[j][k]);
-							irow = j;
-							icol = k;
-						}
-					}
-					else if (ipiv[k] > 1)
-					{
-						//deallocate_vector((void*)indxc);
-						//deallocate_vector((void*)indxr);
-						//deallocate_vector((void*)ipiv);
-						error = 1;
-						return;
-					}
-				}
+			const double* row = a[j].data();
+			const float64x2_t skip = vdupq_n_f64(-1.0);
+			float64x2_t best = skip;
+			for (k = 0; k + 1 < n; k += 2)
+			{
+				const float64x2_t mag = vabsq_f64(vld1q_f64(row + k));
+				best = vmaxnmq_f64(best, vbslq_f64(vld1q_u64(used.data() + k), skip, mag));
+			}
+			double value = vmaxnmvq_f64(best);
+			if (k < n && !used[k] && fabs(row[k]) > value)
+				value = fabs(row[k]);
+			if (value >= big)
+			{
+				big = value;
+				irow = j;
 			}
 		}
 
-		++(ipiv[icol]);
+		// Scan backwards to preserve the original >= tie break.
+		for (k = n - 1; k >= 0; --k)
+			if (!used[k] && fabs(a[irow][k]) == big)
+				break;
+		if (k < 0)
+		{
+			error = 1;
+			return;
+		}
+		icol = k;
+		used[icol] = UINT64_MAX;
 		if (irow != icol)
 		{
 			for (l = 0; l < n; l++) SWAP(a[irow][l], a[icol][l])
@@ -94,9 +96,6 @@ void CalcStrategyAsimd::gauss_errc(struct globals& gl, const int n, std::vector<
 
 		if (a[icol][icol] == 0.0)
 		{
-			//deallocate_vector((void*)indxc);
-			//deallocate_vector((void*)indxr);
-			//deallocate_vector((void*)ipiv);
 			error = 2;
 			return;
 		}
@@ -145,9 +144,6 @@ void CalcStrategyAsimd::gauss_errc(struct globals& gl, const int n, std::vector<
 			}
 	}
 
-	//deallocate_vector((void*)indxc);
-	//deallocate_vector((void*)indxr);
-	//deallocate_vector((void*)ipiv);
 	error = 0;
 
 	return;
