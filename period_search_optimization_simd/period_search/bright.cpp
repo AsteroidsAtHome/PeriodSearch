@@ -25,7 +25,6 @@
 void CalcStrategyNone::bright(const double t, std::vector<double>& cg, const int ncoef, globals &gl)
 {
 	int i, j;
-	incl_count = 0;
 	double *ee = gl.xx1;
 	double *ee0 = gl.xx2;
 
@@ -49,6 +48,10 @@ void CalcStrategyNone::bright(const double t, std::vector<double>& cg, const int
 	matrix(cg[ncoef0], t, tmat, dtm);
 
 	gl.ymod = 0;
+	const int count = ncoef0 - 3;
+	double sums[MAX_N_PAR];
+	for (i = 0; i < count; ++i)
+		sums[i] = 0.0;
 
 	/* Directions (and derivatives) in the rotating system */
 	for (i = 1; i <= 3; i++)
@@ -79,10 +82,12 @@ void CalcStrategyNone::bright(const double t, std::vector<double>& cg, const int
 			dnom = lmu + lmu0;
 			s = lmu * lmu0 * (cl + cls / dnom);
 			gl.ymod += gl.Area[i] * s;
-			//
-			incl[incl_count] = i;
-			dbr[incl_count++] = gl.Darea[i] * s;
-			//
+			// Stream adjacent coefficients while the facet is visible. Each
+			// sum still visits facets in ascending order, before scaling.
+			const double weight = gl.Darea[i] * s;
+			for (j = 0; j < count; ++j)
+				sums[j] += weight * gl.Dg[i][j];
+
             const double dsmu = cls * pow(lmu0 / dnom, 2) + cl * lmu0;
             const double dsmu0 = cls * pow(lmu / dnom, 2) + cl * lmu;
 
@@ -108,15 +113,8 @@ void CalcStrategyNone::bright(const double t, std::vector<double>& cg, const int
 	}
 
 	/* Derivatives of brightness w.r.t. g-coefficients */
-	for (i = 1; i <= ncoef0 - 3; i++)
-	{
-		tmpdyda = 0;
-		for (j = 0; j < incl_count; j++)
-		{
-			tmpdyda += dbr[j] * gl.Dg[incl[j]][i - 1];
-		}
-		gl.dyda[i - 1] = Scale * tmpdyda;
-	}
+	for (i = 0; i < count; ++i)
+		gl.dyda[i] = Scale * sums[i];
 
 	/* Derivatives of brightness w.r.t. rotation parameters */
 	gl.dyda[ncoef0 - 3 + 1 - 1] = Scale * tmpdyda1;

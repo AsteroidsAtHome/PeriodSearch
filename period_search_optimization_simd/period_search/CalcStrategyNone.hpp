@@ -32,7 +32,6 @@ public:
 private:
 	double php[N_PHOT_PAR + 1];
 	double dphp[N_PHOT_PAR + 1];
-	double dbr[MAX_N_FAC]; //IS ZERO INDEXED
 	double e[4];
 	double e0[4];
 	double de[4][4];
@@ -45,7 +44,6 @@ private:
 	double cl;
 	double cls;
 	double dnom;
-	double tmpdyda;
 	double s;
 
 	double tmpdyda1;
@@ -54,9 +52,7 @@ private:
 	double tmpdyda4;
 	double tmpdyda5;
 
-	int	incl[MAX_N_FAC]; //array of indexes of facets to Area, Dg, Nor. !!!!!!!!!!!incl IS ZERO INDEXED
 	int ncoef0;
-	int incl_count = 0;
 };
 
 #endif
