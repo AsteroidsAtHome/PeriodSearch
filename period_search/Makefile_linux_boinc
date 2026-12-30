@@ -1,0 +1,60 @@
+# Linux build for period_search_BOINC linked against the REAL BOINC libraries.
+
+#
+
+# Requires the BOINC application development files (Debian/Ubuntu package
+
+# `libboinc-app-dev`, which provides /usr/include/boinc and libboinc_api /
+
+# libboinc). Unlike Makefile_linux, this does NOT use the boinc_compat shim.
+
+#
+
+# Usage:
+
+# make -f Makefile_linux_boinc
+
+# make -f Makefile_linux_boinc BOINC_INC=/path/to/boinc/include BOINC_LIB=/path/to/lib
+
+# make -f Makefile_linux_boinc clean
+
+CXX ?= g++
+BOINC_INC ?= /usr/include/boinc
+BOINC_LIB ?= /usr/lib/x86_64-linux-gnu
+
+OPTFLAGS ?= -O3 -march=native -funroll-loops -fno-math-errno
+
+# No -DAPP_GRAPHICS: headless build, so libboinc_graphics2 is not needed.
+
+CXXFLAGS = $(OPTFLAGS) -g -Wall -I$(BOINC_INC) -I$(BOINC_INC)/api -I$(BOINC_INC)/lib -I.
+
+# Link the real BOINC shared libraries. (Debian's static .a archives are empty
+
+# stubs; the actual code lives in libboinc_api.so / libboinc.so.)
+
+BOINC_LINK = -L$(BOINC_LIB) -lboinc_api -lboinc
+LDFLAGS = -pthread -lm -ldl
+
+# The original build compiles the .c sources with g++ (C++ linkage).
+
+MY_LIBS = trifac.o areanorm.o sphfunc.o ellfit.o ludcmp.o lubksb.o mrqmin.o \
+ mrqcof.o curv.o blmatrix.o conv.o covsrt.o phasec.o matrix.o \
+ bright.o memory.o dot_product.o gauss_errc.o
+
+PROGS = period_search_BOINC
+
+all: $(PROGS)
+
+period_search_BOINC: period_search_BOINC.o $(MY_LIBS)
+	$(CXX) $(CXXFLAGS) -o $@ period_search_BOINC.o $(MY_LIBS) $(BOINC_LINK) $(LDFLAGS)
+
+%.o: %.c
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+clean:
+	rm -f $(PROGS) \*.o
+
+.PHONY: all clean
