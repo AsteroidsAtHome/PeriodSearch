@@ -16,21 +16,31 @@ void curv(double cg[])
    
    for (i = 1; i <= Numfac; i++)
    {
-      g[i] = 0;
+      double gi = 0;
       n = 0;
-      for (m = 0; m <= Mmax; m++)
-         for (l = m; l <= Lmax; l++)
-	 {
+      /* m = 0 term (no sine part) */
+      {
+         double fci = Fc[i][0];
+         for (l = 0; l <= Lmax; l++)
+         {
             n++;
-            fsum = cg[n] * Fc[i][m];
-            if (m != 0) 
-            {
-	       n++;
-               fsum = fsum + cg[n] * Fs[i][m];
-            }
-            g[i] = g[i] + Pleg[i][l][m] * fsum;
-          }
-      g[i] = exp(g[i]);
+            gi += Pleg[i][l][0] * (cg[n] * fci);
+         }
+      }
+      /* m > 0 terms */
+      for (m = 1; m <= Mmax; m++)
+      {
+         double fci = Fc[i][m], fsi = Fs[i][m];
+         for (l = m; l <= Lmax; l++)
+         {
+            n++;
+            fsum = cg[n] * fci;
+            n++;
+            fsum = fsum + cg[n] * fsi;
+            gi = gi + Pleg[i][l][m] * fsum;
+         }
+      }
+      g[i] = exp(gi);
       Area[i] = Darea[i] * g[i];
       for (k = 1; k <= n; k++)
          Dg[i][k] = g[i] * Dsph[i][k];

@@ -13,7 +13,7 @@ extern double Ochisq, Chisq, Alamda, Alamda_incr, Alamda_start, Phi_0, Scale,
               Fc[MAX_N_FAC+1][MAX_LM+1], Fs[MAX_N_FAC+1][MAX_LM+1], 
 	      Tc[MAX_N_FAC+1][MAX_LM+1], Ts[MAX_N_FAC+1][MAX_LM+1], 
 	      Dsph[MAX_N_FAC+1][MAX_N_PAR+1], Dg[MAX_N_FAC+1][MAX_N_PAR+1],   
-              Nor[MAX_N_FAC+1][4], Blmat[4][4],
+              Nor[MAX_N_FAC+1][4], NorT[4][MAX_N_FAC+1], Blmat[4][4],
               Pleg[MAX_N_FAC+1][MAX_LM+1][MAX_LM+1],
               Dblm[3][4][4],
 	      Weight[MAX_N_OBS+1];

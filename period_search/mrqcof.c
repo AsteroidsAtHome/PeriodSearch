@@ -18,11 +18,12 @@ double mrqcof(double **x1, double **x2, double x3[], double y[],
 	      double **alpha, double beta[])
 {
    int mfit,i,j,k,l,m, np, np1, np2, jp, ic;
+   int freeidx[MAX_N_PAR+1], nfree;
 
    double xx1[4], xx2[4],dy,sig2i,wt,dyda[MAX_N_PAR+1], ymod,
           ytemp[POINTS_MAX+1], dytemp[POINTS_MAX+1][MAX_N_PAR+1],
-	  dave[MAX_N_PAR+1], 
-	  coef, ave = 0, trial_chisq, wght;
+   dave[MAX_N_PAR+1], dyda_free[MAX_N_PAR+1],
+   coef, ave = 0, trial_chisq, wght, sw;
 
    /* N.B. curv and blmatrix called outside bright 
       because output same for all points */
@@ -35,8 +36,9 @@ double mrqcof(double **x1, double **x2, double x3[], double y[],
 //   #endif      
 
    mfit=0;
+   nfree=0;
    for (j = 1; j <= ma; j++)
-      if (ia[j]) mfit++;
+      if (ia[j]) { mfit++; freeidx[nfree++] = j; }
    for(j = 1; j <= mfit; j++)
    {
       for (k = 1; k <= j; k++)
@@ -106,32 +108,21 @@ double mrqcof(double **x1, double **x2, double x3[], double y[],
       for (jp = 1; jp <= Lpoints[i]; jp++)
       {
          ymod = ytemp[jp];
-         for (l = 1; l <= ma; l++)
-            dyda[l] = dytemp[jp][l];
+         for (j = 0; j < nfree; j++)
+            dyda_free[j] = dytemp[jp][freeidx[j]];
          np2++;
          sig2i = 1 / (sig[np2] * sig[np2]);
-	 wght = Weight[np2];
+  wght = Weight[np2];
+         sw = sig2i * wght;
          dy = y[np2] - ymod;
-         j = 0;
-         for (l = 1; l <= ma; l++)
+         for (j = 0; j < nfree; j++)
          {
-            if(ia[l]) 
-            {
-               j++;
-	       wt = dyda[l] * sig2i * wght;
-               k = 0;
-               for (m = 1; m <= l; m++)
-	       {
-                  if(ia[m])
-	          {
-                     k++;
-                     alpha[j][k] = alpha[j][k] + wt * dyda[m];
-                   }
-                } /* m */
-                beta[j] = beta[j] + dy * wt;
-              }
-           } /* l */ 
-           trial_chisq = trial_chisq + dy * dy * sig2i * wght;
+            wt = dyda_free[j] * sw;
+            for (k = 0; k <= j; k++)
+               alpha[j+1][k+1] = alpha[j+1][k+1] + wt * dyda_free[k];
+            beta[j+1] = beta[j+1] + dy * wt;
+         } /* j */
+         trial_chisq = trial_chisq + dy * dy * sw;
         } /* jp */
      } /* Lastcall != 1 */
          

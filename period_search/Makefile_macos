@@ -1,0 +1,41 @@
+# Standalone macOS build for period_search_BOINC.
+#
+# The original Makefile expects a full BOINC source tree (BOINC_DIR = ../..).
+# This makefile instead uses the minimal BOINC compatibility shim in
+# boinc_compat/ so the application builds and runs in standalone mode on macOS.
+#
+# Usage:
+#   make -f Makefile_macos
+#   make -f Makefile_macos clean
+
+CXX ?= clang++
+# -march=native enables the host CPU's SIMD/FMA instructions; -fno-math-errno
+# lets the compiler use faster math intrinsics without changing IEEE results.
+OPTFLAGS ?= -O3 -march=native -funroll-loops -fno-math-errno
+CXXFLAGS = $(OPTFLAGS) -g -Wall -Iboinc_compat -I.
+LDFLAGS = -lm
+
+# The original build compiles the .c sources with g++ (C++ linkage), so we do
+# the same here to keep symbol names consistent with period_search_BOINC.cpp.
+MY_LIBS = trifac.o areanorm.o sphfunc.o ellfit.o ludcmp.o lubksb.o mrqmin.o \
+          mrqcof.o curv.o blmatrix.o conv.o covsrt.o phasec.o matrix.o \
+          bright.o memory.o dot_product.o gauss_errc.o
+
+PROGS = period_search_BOINC
+
+all: $(PROGS)
+
+period_search_BOINC: period_search_BOINC.o $(MY_LIBS) boinc_compat/boinc_compat.o
+	$(CXX) $(CXXFLAGS) -o $@ period_search_BOINC.o $(MY_LIBS) \
+		boinc_compat/boinc_compat.o $(LDFLAGS)
+
+%.o: %.c
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+clean:
+	rm -f $(PROGS) *.o boinc_compat/*.o
+
+.PHONY: all clean

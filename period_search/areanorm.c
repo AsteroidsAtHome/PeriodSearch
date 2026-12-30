@@ -47,6 +47,10 @@ void areanorm(double t[], double f[], int ndir, int nfac, int **ifp, double at[]
       Nor[i][1] = c[1] / clen;
       Nor[i][2] = c[2] / clen;
       Nor[i][3] = c[3] / clen;
+      /* transposed copy for contiguous SIMD access in bright() */
+      NorT[1][i] = Nor[i][1];
+      NorT[2][i] = Nor[i][2];
+      NorT[3][i] = Nor[i][3];
       /* direction angles of normal */
       at[i] = acos(Nor[i][3]);
       af[i] = atan2(Nor[i][2], Nor[i][1]);

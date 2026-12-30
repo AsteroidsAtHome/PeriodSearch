@@ -20,9 +20,10 @@ double conv(int nc, double dres[], int ma)
       dres[j] = 0;
    for (i = 1; i <= Numfac; i++)
    {
+      double w = Darea[i] * Nor[i][nc];
       res += Area[i] * Nor[i][nc];
       for (j = 1; j <= Ncoef; j++)
-         dres[j] += Darea[i] * Dg[i][j] * Nor[i][nc];
+         dres[j] += w * Dg[i][j];
    }
    
    return(res);

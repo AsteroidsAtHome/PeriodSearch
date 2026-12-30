@@ -116,3 +116,8 @@ period_search_in*
 !*/input_period_search/period_search_in_*
 period_search_out*
 period_search_state*
+
+# macOS standalone build artifacts (Makefile_macos)
+period_search/*.o
+period_search/boinc_compat/*.o
+period_search/period_search_BOINC
