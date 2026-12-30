@@ -12,7 +12,7 @@ CXX ?= clang++
 # -march=native enables the host CPU's SIMD/FMA instructions; -fno-math-errno
 # lets the compiler use faster math intrinsics without changing IEEE results.
 OPTFLAGS ?= -O3 -march=native -funroll-loops -fno-math-errno
-CXXFLAGS = $(OPTFLAGS) -g -Wall -Iboinc_compat -I.
+CXXFLAGS = $(OPTFLAGS) -g -Wall -Iboinc_compat -I. -MMD -MP
 LDFLAGS = -lm
 
 # The original build compiles the .c sources with g++ (C++ linkage), so we do
@@ -36,6 +36,10 @@ period_search_BOINC: period_search_BOINC.o $(MY_LIBS) boinc_compat/boinc_compat.
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(PROGS) *.o boinc_compat/*.o
+	rm -f $(PROGS) *.o *.d boinc_compat/*.o boinc_compat/*.d
+
+# Auto-generated header dependencies (so editing a .h rebuilds dependents).
+DEPS = $(MY_LIBS:.o=.d) period_search_BOINC.d boinc_compat/boinc_compat.d
+-include $(DEPS)
 
 .PHONY: all clean

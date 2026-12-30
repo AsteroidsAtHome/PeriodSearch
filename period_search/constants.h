@@ -6,6 +6,7 @@
 #define MAX_N_ITER          100             /* maximum number of iterations */
 #define MAX_N_PAR           200             /* maximum number of parameters */
 #define MAX_LM               10             /* maximum degree and order of sph. harm. */
+#define MAX_G_PAR            ((MAX_LM+1)*(MAX_LM+1)) /* max g-coeffs: (Lmax+1)^2 */
 #define N_PHOT_PAR            5             /* maximum number of parameters in scattering  law */
 #define TINY                  1e-8          /* precision parameter for mu, mu0*/
 #define N_POLES              10             /* number of initial poles */

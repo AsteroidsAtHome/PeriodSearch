@@ -193,7 +193,10 @@ double bright(double ee[], double ee0[], double t, double cg[], double dyda[], i
 
       /* Derivatives of brightness w.r.t. g-coeffs.
          Iterate over visible facets in the outer loop so Dg[j][i] is read
-         contiguously (row-major) and the inner loop can be vectorized. */
+         contiguously (row-major) and the inner loop can be vectorized.
+         (Pass three: a blocked coefficient-outer variant was tried but was
+         slower -- it broke the sequential Dg prefetch while dyda already
+         fits in L1, so the contiguous facet-outer form is kept.) */
       {
          int ng = ncoef0 - 3;
          for (i = 1; i <= ng; i++)

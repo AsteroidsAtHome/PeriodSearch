@@ -119,5 +119,7 @@ period_search_state*
 
 # macOS standalone build artifacts (Makefile_macos)
 period_search/*.o
+period_search/*.d
 period_search/boinc_compat/*.o
+period_search/boinc_compat/*.d
 period_search/period_search_BOINC
