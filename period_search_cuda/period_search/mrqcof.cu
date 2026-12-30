@@ -104,11 +104,10 @@ __device__ void mrqcof_curve1_last(freq_context *CUDA_LCC, double a[],
 	   are zero, as in the old conv()). One warp per block; the Dg fold
 	   applies here too: Dg[i][l]*Darea[i]*Nor = Dsph[i][l]*(Area[i]*Nor). */
 	const int tid = threadIdx.x;
-	brightshare* __restrict__ shw = &mrq_share_block()->b;
-	double* __restrict__ ww = shw->wcA;
+	__shared__ double ww[32];
 
 	const int ma = CUDA_ma, nco = CUDA_Ncoef, nf = CUDA_Numfac;
-	double* __restrict__ dytemp = (*CUDA_LCC).dytemp;
+	float* __restrict__ dytemp = (*CUDA_LCC).dytemp;
 	double* __restrict__ ytemp = (*CUDA_LCC).ytemp;
 	double const* __restrict__ areap = &CUDA_Area[blockIdx.x * CUDA_Numfac1];
 	int lnp = (*CUDA_LCC).np;
@@ -152,9 +151,9 @@ __device__ void mrqcof_curve1_last(freq_context *CUDA_LCC, double a[],
 
 		double v1 = (c1 <= nco) ? a1 : 0.0;
 		double v2 = (c2 <= nco) ? a2 : 0.0;
-		double* __restrict__ row = dytemp + (size_t)(jp - 1) * DYT_STRIDE;
-		if (c1 <= ma) { row[c1] = v1; dave1 += v1; }
-		if (c2 <= ma) { row[c2] = v2; dave2 += v2; }
+		float* __restrict__ row = dytemp + (size_t)(jp - 1) * DYT_STRIDE;
+		if (c1 <= ma) { row[c1] = (float)v1; dave1 += v1; }
+		if (c2 <= ma) { row[c2] = (float)v2; dave2 += v2; }
 		if (tid == 0) ytemp[jp] = ym;
 		if (Inrel == 1) lave += ym;
 		__syncwarp();

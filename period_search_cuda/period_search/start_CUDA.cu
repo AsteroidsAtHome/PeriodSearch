@@ -64,7 +64,9 @@ __device__ double CUDA_cl, CUDA_Alamda_start, CUDA_Alamda_incr;
 __device__ int CUDA_n_iter_max, CUDA_n_iter_min, CUDA_ndata;
 __device__ double CUDA_iter_diff_max;
 __constant__ double CUDA_Nor[MAX_N_FAC + 1][3];
+__constant__ float CUDA_NorF[MAX_N_FAC + 1][3];
 __device__ double CUDA_NorG[MAX_N_FAC + 1][3];
+__device__ float CUDA_NorGF[MAX_N_FAC + 1][3];
 __constant__ double CUDA_conw_r;
 __constant__ int CUDA_Lmax, CUDA_Mmax;
 __device__ double CUDA_Fc[MAX_N_FAC + 1][MAX_LM + 1];
@@ -72,8 +74,12 @@ __device__ double CUDA_Fs[MAX_N_FAC + 1][MAX_LM + 1];
 __device__ double CUDA_Pleg[MAX_N_FAC + 1][MAX_LM + 1][MAX_LM + 1];
 __device__ double CUDA_Darea[MAX_N_FAC + 1];
 __device__ double CUDA_Dsph[MAX_N_FAC + 1][MAX_N_PAR + 1];
+__device__ float CUDA_DsphF[MAX_N_FAC + 1][DYT_STRIDE];
 __device__ double* CUDA_ee          /*[MAX_N_OBS+1][3]*/;
 __device__ double* CUDA_ee0         /*[MAX_N_OBS+1][3]*/;
+__device__ float* CUDA_eeF          /*[MAX_N_OBS+1][3]*/;
+__device__ float* CUDA_ee0F         /*[MAX_N_OBS+1][3]*/;
+__device__ float* CUDA_alphaF       /*[MAX_N_OBS+1]*/;
 __device__ double* CUDA_tim;
 __device__ double* CUDA_brightness  /*[MAX_N_OBS+1]*/;
 __device__ double* CUDA_sig         /*[MAX_N_OBS+1]*/;
@@ -91,7 +97,8 @@ __device__ freq_result* CUDA_FR;
 
 
 int CUDA_grid_dim;
-double* pee, * pee0, * pWeight; 
+double* pee, * pee0, * pWeight;
+float* peeF = nullptr, * pee0F = nullptr, * palphaF = nullptr;
 bool nvml_enabled = false;
 double* d_CUDA_tim;
 
@@ -233,6 +240,9 @@ void CUDAGlobalsFree()
 {
 	cudaFree(pee);
 	cudaFree(pee0);
+	cudaFree(peeF);
+	cudaFree(pee0F);
+	cudaFree(palphaF);
 	cudaFree(pWeight);
 	cudaFree(d_CUDA_tim);
 }
@@ -362,7 +372,7 @@ cudaError_t safeMemcopy(T* dest, const T* src, size_t count, cudaMemcpyKind kind
 template <typename T>
 cudaError_t copyPointerToSymbol(T** symbol, T* d_ptr, const char* symbol_name)
 {
-	size_t size = 1 * sizeof(T);
+	size_t size = sizeof(d_ptr);
 	return safeCudaMemcpyToSymbol(reinterpret_cast<const void*>(symbol), &d_ptr, size, symbol_name);
 }
 
@@ -373,7 +383,7 @@ cudaError_t copyPointerToSymbol(T** symbol, T* d_ptr, const char* symbol_name)
 template <typename T>
 cudaError_t copyPointerFromSymbol(T* d_ptr, T** symbol, const char* symbol_name)
 {
-	size_t size = 1 * sizeof(T);
+	size_t size = sizeof(d_ptr);
 	return safeCudaMemcpyFromSymbol(&d_ptr, reinterpret_cast<const void*>(symbol), size, symbol_name);
 }
 
@@ -571,7 +581,8 @@ int CUDAPrepare(int cudadev, double* beta_pole, double* lambda_pole, double* par
 		   freq_result, Area, alpha/covar with mfit1 <= DYT_STRIDE, dytemp, ytemp) */
 		const size_t perContext = sizeof(freq_context) + sizeof(freq_result)
 			+ ((size_t)(MAX_N_FAC + 1) + 2 * (size_t)DYT_STRIDE * DYT_STRIDE
-				+ (size_t)(gl.maxLcPoints + 1) * (DYT_STRIDE + 1)) * sizeof(double);
+				+ (size_t)(gl.maxLcPoints + 1)) * sizeof(double)
+			+ (size_t)(gl.maxLcPoints + 1) * DYT_STRIDE * sizeof(float);
 		const size_t memCap = memBudget / perContext;
 		if ((size_t)CUDA_grid_dim > memCap)
 			CUDA_grid_dim = (int)memCap;
@@ -683,6 +694,30 @@ int CUDAPrepare(int cudadev, double* beta_pole, double* lambda_pole, double* par
 	safeMemcopy(pee0, flattened_ee0.data(), flattened_ee0.size(), cudaMemcpyHostToDevice);
 	CopyPointerToSymbol(CUDA_ee0, pee0);
 
+	/* Precompute FP32 geometry vectors and FP64-exact solar phase angles alpha */
+	std::vector<float> eeF(flattened_ee.size()), ee0F(flattened_ee0.size());
+	for (size_t idx = 0; idx < flattened_ee.size(); idx++) eeF[idx] = (float)flattened_ee[idx];
+	for (size_t idx = 0; idx < flattened_ee0.size(); idx++) ee0F[idx] = (float)flattened_ee0[idx];
+	const size_t nObsVec = flattened_ee.size() / 3;
+	std::vector<float> alphaF(nObsVec, 0.0f);
+	for (size_t idx = 0; idx < nObsVec; idx++)
+	{
+		const double dot = flattened_ee[idx * 3 + 0] * flattened_ee0[idx * 3 + 0]
+			+ flattened_ee[idx * 3 + 1] * flattened_ee0[idx * 3 + 1]
+			+ flattened_ee[idx * 3 + 2] * flattened_ee0[idx * 3 + 2];
+		const double clamped = dot > 1.0 ? 1.0 : (dot < -1.0 ? -1.0 : dot);
+		alphaF[idx] = (float)acos(clamped);
+	}
+	safeCudaMalloc(peeF, eeF.size());
+	safeMemcopy(peeF, eeF.data(), eeF.size(), cudaMemcpyHostToDevice);
+	CopyPointerToSymbol(CUDA_eeF, peeF);
+	safeCudaMalloc(pee0F, ee0F.size());
+	safeMemcopy(pee0F, ee0F.data(), ee0F.size(), cudaMemcpyHostToDevice);
+	CopyPointerToSymbol(CUDA_ee0F, pee0F);
+	safeCudaMalloc(palphaF, alphaF.size());
+	safeMemcopy(palphaF, alphaF.data(), alphaF.size(), cudaMemcpyHostToDevice);
+	CopyPointerToSymbol(CUDA_alphaF, palphaF);
+
 	cudaError_t _err = cudaGetLastError();
 	if (_err != cudaSuccess)
 	{
@@ -696,6 +731,22 @@ int CUDAPrepare(int cudadev, double* beta_pole, double* lambda_pole, double* par
 #endif
 
 	return 1;
+}
+
+static void UploadFp32FacetSymbols()
+{
+	float normalF[MAX_N_FAC + 1][3];
+	for (int fi = 0; fi <= MAX_N_FAC; fi++)
+		for (int ci = 0; ci < 3; ci++)
+			normalF[fi][ci] = (float)normal[fi][ci];
+	Copy2DArrayToSymbol(CUDA_NorF, normalF);
+	Copy2DArrayToSymbol(CUDA_NorGF, normalF);
+
+	static float dsphF[MAX_N_FAC + 1][DYT_STRIDE];
+	for (int fi = 0; fi <= MAX_N_FAC; fi++)
+		for (int ci = 0; ci < DYT_STRIDE; ci++)
+			dsphF[fi][ci] = (ci <= MAX_N_PAR) ? (float)d_sphere[fi][ci] : 0.0f;
+	Copy2DArrayToSymbol(CUDA_DsphF, dsphF);
 }
 
 int CUDAPrecalc(int cudadev, double freq_start, double freq_end, double freq_step, double stop_condition, int n_iter_min, double* conw_r,
@@ -796,6 +847,7 @@ int CUDAPrecalc(int cudadev, double freq_start, double freq_end, double freq_ste
 
 	Copy2DArrayToSymbol(CUDA_Nor, normal);
 	Copy2DArrayToSymbol(CUDA_NorG, normal);
+	UploadFp32FacetSymbols();
 	Copy2DArrayToSymbol(CUDA_Fc, f_c);
 	Copy2DArrayToSymbol(CUDA_Fs, f_s);
 	Copy3DArrayToSymbol(CUDA_Pleg, pleg);
@@ -896,7 +948,8 @@ int CUDAPrecalc(int cudadev, double freq_start, double freq_end, double freq_ste
 	//cudaMemcpyToSymbol(CUDA_Dg_block, &m, sizeof(m));
 	CopyValueToSymbol(CUDA_Dg_block, &m);                             // NOTE: So far OK ********************************************
 
-	double* pa, * pal, * pco, * pdytemp, * pytemp;
+	double* pa, * pal, * pco, * pytemp;
+	float* pdytemp;
 
 	//err = cudaMalloc(&pa, CUDA_Grid_dim_precalc * (Numfac + 1) * sizeof(double));
 	//cudaMemcpyToSymbol(CUDA_Area, &pa, sizeof(pa));
@@ -994,16 +1047,19 @@ int CUDAPrecalc(int cudadev, double freq_start, double freq_end, double freq_ste
 				}
 
 				CudaCalculateIter1Begin<<<(CUDA_Grid_dim_precalc + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL>>>(CUDA_Grid_dim_precalc);
-				//mrqcof
-				CudaCalculateIter1Mrqcof1Start<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>();
-				for (iC = 1; iC < gl.Lcurves; iC++)
+				/* Mrqcof1 only executes on the initial LM iteration (Alamda < 0) */
+				if (count == 1)
 				{
-					CudaCalculateIter1Mrqcof1Curve1<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
-					CudaCalculateIter1Mrqcof1Curve2<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+					CudaCalculateIter1Mrqcof1Start<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>();
+					for (iC = 1; iC < gl.Lcurves; iC++)
+					{
+						CudaCalculateIter1Mrqcof1Curve1<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+						CudaCalculateIter1Mrqcof1Curve2<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+					}
+					CudaCalculateIter1Mrqcof1Curve1Last<<<CUDA_Grid_dim_precalc, 32>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+					CudaCalculateIter1Mrqcof1Curve2<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+					CudaCalculateIter1Mrqcof1End<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>();
 				}
-				CudaCalculateIter1Mrqcof1Curve1Last<<<CUDA_Grid_dim_precalc, 32>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
-				CudaCalculateIter1Mrqcof1Curve2<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
-				CudaCalculateIter1Mrqcof1End<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM>>>();
 				//mrqcof
 				CudaCalculateIter1Mrqmin1End<<<CUDA_Grid_dim_precalc, CUDA_BLOCK_DIM, gaussShBytes>>>();
 				//mrqcof
@@ -1176,6 +1232,7 @@ int CUDAStart(int cudadev, int n_start_from, double freq_start, double freq_end,
 	//cudaMemcpyToSymbol(CUDA_ia, ia.data(), ia.size() * sizeof(int));
 	Copy2DArrayToSymbol(CUDA_Nor, normal);
 	Copy2DArrayToSymbol(CUDA_NorG, normal);
+	UploadFp32FacetSymbols();
 	Copy2DArrayToSymbol(CUDA_Fc, f_c);
 	Copy2DArrayToSymbol(CUDA_Fs, f_s);
 	Copy3DArrayToSymbol(CUDA_Pleg, pleg);
@@ -1261,7 +1318,8 @@ int CUDAStart(int cudadev, int n_start_from, double freq_start, double freq_end,
 	//cudaMemcpyToSymbol(CUDA_Dg_block, &m, sizeof(m));
 	CopyValueToSymbol(CUDA_Dg_block, &m);
 
-	double* pa, * pal, * pco, * pdytemp, * pytemp;
+	double* pa, * pal, * pco, * pytemp;
+	float* pdytemp;
 
 	//err = cudaMalloc(&pa, CUDA_grid_dim * (Numfac + 1) * sizeof(double));
 	//err = cudaMemcpyToSymbol(CUDA_Area, &pa, sizeof(pa));
@@ -1320,6 +1378,47 @@ int CUDAStart(int cudadev, int n_start_from, double freq_start, double freq_end,
 
 	res = static_cast<freq_result*>(malloc(CUDA_grid_dim * sizeof(freq_result)));
 
+	/* Prefer large shared memory (100 KB on sm_86) for bright_curve1 so 4 blocks/SM fit with sh_dsph.
+	   Guarded on Volta+ (ccMajor >= 7) so pre-Volta drivers never record a sticky error. */
+	int ccMajor = 0;
+	if (cudaDeviceGetAttribute(&ccMajor, cudaDevAttrComputeCapabilityMajor, cudadev) == cudaSuccess && ccMajor >= 7)
+	{
+		cudaFuncSetAttribute(CudaCalculateIter1Mrqcof1Curve1, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+		cudaFuncSetAttribute(CudaCalculateIter1Mrqcof2Curve1, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+		cudaGetLastError(); /* clear any non-fatal carveout hint error */
+	}
+
+	/* Dedicated stream, pinned host counter, and CUDA Graph for the steady-state
+	   LM iteration (iter >= 1, where isAlamda == 0 for every context). */
+	cudaStream_t lmStream = nullptr;
+	handleCudaError(cudaStreamCreate(&lmStream), "cudaStreamCreate", "lmStream");
+	int* h_theEnd = nullptr;
+	handleCudaError(cudaHostAlloc(reinterpret_cast<void**>(&h_theEnd), sizeof(int), cudaHostAllocDefault), "cudaHostAlloc", "h_theEnd");
+	cudaGraph_t lmGraph = nullptr;
+	cudaGraphExec_t lmGraphExec = nullptr;
+	{
+		handleCudaError(cudaStreamBeginCapture(lmStream, cudaStreamCaptureModeThreadLocal), "cudaStreamBeginCapture", "lmStream");
+		CudaCalculateIter1Begin<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL, 0, lmStream>>>(CUDA_grid_dim);
+		CudaCalculateIter1Mrqmin1End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, gaussShBytes, lmStream>>>();
+		CudaCalculateIter1Mrqcof2Start<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+		for (iC = 1; iC < gl.Lcurves; iC++)
+		{
+			CudaCalculateIter1Mrqcof2Curve1<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+			CudaCalculateIter1Mrqcof2Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+		}
+		CudaCalculateIter1Mrqcof2Curve1Last<<<CUDA_grid_dim, 32, 0, lmStream>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+		CudaCalculateIter1Mrqcof2Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+		CudaCalculateIter1Mrqcof2End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+		CudaCalculateIter1Mrqmin2End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+		CudaCalculateIter2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+		handleCudaError(cudaStreamEndCapture(lmStream, &lmGraph), "cudaStreamEndCapture", "lmGraph");
+#if CUDART_VERSION >= 12000
+		handleCudaError(cudaGraphInstantiate(&lmGraphExec, lmGraph, 0), "cudaGraphInstantiate", "lmGraphExec");
+#else
+		handleCudaError(cudaGraphInstantiate(&lmGraphExec, lmGraph, nullptr, nullptr, 0), "cudaGraphInstantiate", "lmGraphExec");
+#endif
+	}
+
 	//int firstreport = 0;//beta debug
 	auto oldFractionDone = 0.0001;
 
@@ -1337,7 +1436,7 @@ int CUDAStart(int cudadev, int n_start_from, double freq_start, double freq_end,
 		//		fprintf(stderr, "%02d:%02d:%02d | Fraction done: %.4f%%\n", now->tm_hour, now->tm_min, now->tm_sec, fraction);
 		//#endif
 
-		CudaCalculatePrepare<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL>>>(n, n_max, freq_start, freq_step, CUDA_grid_dim);
+		CudaCalculatePrepare<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL, 0, lmStream>>>(n, n_max, freq_start, freq_step, CUDA_grid_dim);
 		//err = cudaThreadSynchronize();
 		//err = cudaDeviceSynchronize();
 
@@ -1355,71 +1454,63 @@ int CUDAStart(int cudadev, int n_start_from, double freq_start, double freq_end,
 			printf("%02d:%02d:%02d | Fraction done: %.4f%%\n", now->tm_hour, now->tm_min, now->tm_sec, fraction2);
 			fprintf(stderr, "%02d:%02d:%02d | Fraction done: %.4f%%\n", now->tm_hour, now->tm_min, now->tm_sec, fraction2);
 #endif
-			//zero global End signal
+			//zero global End signal (pinned host memory -> true async H2D copy)
 			theEnd = 0;
-			//cudaMemcpyToSymbol(CUDA_End, &theEnd, sizeof(theEnd));
-			CopyValueToSymbol(CUDA_End, &theEnd);
-			
-			CudaCalculatePreparePole<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL>>>(CUDA_grid_dim);
-			//
+			*h_theEnd = 0;
+			handleCudaError(
+				cudaMemcpyToSymbolAsync(CUDA_End, h_theEnd, sizeof(int), 0, cudaMemcpyHostToDevice, lmStream),
+				"cudaMemcpyToSymbolAsync", "CUDA_End");
+
+			CudaCalculatePreparePole<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL, 0, lmStream>>>(CUDA_grid_dim);
+
+			/* Initial LM iteration (iter == 0): Alamda < 0, so Mrqcof1 initializes alpha/beta/Ochisq */
+			CudaCalculateIter1Begin<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL, 0, lmStream>>>(CUDA_grid_dim);
+			CudaCalculateIter1Mrqcof1Start<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+			for (iC = 1; iC < gl.Lcurves; iC++)
+			{
+				CudaCalculateIter1Mrqcof1Curve1<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+				CudaCalculateIter1Mrqcof1Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+			}
+			CudaCalculateIter1Mrqcof1Curve1Last<<<CUDA_grid_dim, 32, 0, lmStream>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+			CudaCalculateIter1Mrqcof1Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+			CudaCalculateIter1Mrqcof1End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+			CudaCalculateIter1Mrqmin1End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, gaussShBytes, lmStream>>>();
+			CudaCalculateIter1Mrqcof2Start<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+			for (iC = 1; iC < gl.Lcurves; iC++)
+			{
+				CudaCalculateIter1Mrqcof2Curve1<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+				CudaCalculateIter1Mrqcof2Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[iC], gl.Lpoints[iC]);
+			}
+			CudaCalculateIter1Mrqcof2Curve1Last<<<CUDA_grid_dim, 32, 0, lmStream>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+			CudaCalculateIter1Mrqcof2Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
+			CudaCalculateIter1Mrqcof2End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+			CudaCalculateIter1Mrqmin2End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+			CudaCalculateIter2<<<CUDA_grid_dim, CUDA_BLOCK_DIM, 0, lmStream>>>();
+
+			/* Subsequent LM iterations (iter >= 1): launch captured CUDA Graph in batches of 4
+			   and poll CUDA_End asynchronously via pinned host memory. */
+			const int pollBatch = 4;
 			while (!theEnd)
 			{
-				CudaCalculateIter1Begin<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL>>>(CUDA_grid_dim);
-				//mrqcof
-				CudaCalculateIter1Mrqcof1Start<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>();
-				for (iC = 1; iC < gl.Lcurves; iC++)
-				{
-					CudaCalculateIter1Mrqcof1Curve1<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
-					CudaCalculateIter1Mrqcof1Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
-				}
-				CudaCalculateIter1Mrqcof1Curve1Last<<<CUDA_grid_dim, 32>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
-				CudaCalculateIter1Mrqcof1Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
-				CudaCalculateIter1Mrqcof1End<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>();
-				//mrqcof
-				CudaCalculateIter1Mrqmin1End<<<CUDA_grid_dim, CUDA_BLOCK_DIM, gaussShBytes>>>();
-
-				/*if (!if_freq_measured && nvml_enabled && n == n_start_from && m == N_POLES)
-			  {
-			  GetPeakClock(cudadev);
-			  }*/
-
-			  //mrqcof
-				CudaCalculateIter1Mrqcof2Start<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>();
-				for (iC = 1; iC < gl.Lcurves; iC++)
-				{
-					CudaCalculateIter1Mrqcof2Curve1<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
-					CudaCalculateIter1Mrqcof2Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>(gl.Inrel[iC], gl.Lpoints[iC]);
-				}
-				CudaCalculateIter1Mrqcof2Curve1Last<<<CUDA_grid_dim, 32>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
-				CudaCalculateIter1Mrqcof2Curve2<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>(gl.Inrel[gl.Lcurves], gl.Lpoints[gl.Lcurves]);
-				CudaCalculateIter1Mrqcof2End<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>();
-				//mrqcof
-				CudaCalculateIter1Mrqmin2End<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>();
-				CudaCalculateIter2<<<CUDA_grid_dim, CUDA_BLOCK_DIM>>>();
-				//err=cudaThreadSynchronize(); memcpy is synchro itself
-				//err = cudaDeviceSynchronize();
-				//handleCudaError(cudaMemcpyFromSymbolAsync(&theEnd, CUDA_End, sizeof theEnd, 0, cudaMemcpyDeviceToHost), "cudaMemcpyFromSymbolAsync", "theEnd");
-				CopyValueFromSymbol(&theEnd, CUDA_End);
-				cudaDeviceSynchronize();
+				for (int bi = 0; bi < pollBatch; bi++)
+					handleCudaError(cudaGraphLaunch(lmGraphExec, lmStream), "cudaGraphLaunch", "lmGraphExec");
+				handleCudaError(
+					cudaMemcpyFromSymbolAsync(h_theEnd, CUDA_End, sizeof(int), 0, cudaMemcpyDeviceToHost, lmStream),
+					"cudaMemcpyFromSymbolAsync", "CUDA_End");
+				handleCudaError(cudaStreamSynchronize(lmStream), "cudaStreamSynchronize", "lmStream");
+				theEnd = *h_theEnd;
 				boinc_fraction_done(oldFractionDone + mid * ((double)theEnd / CUDA_grid_dim));
-				theEnd = theEnd == CUDA_grid_dim;
-
-				//break;//debug
+				theEnd = (theEnd == CUDA_grid_dim);
 			}
 
-			CudaCalculateFinishPole<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL>>>(CUDA_grid_dim);
-			//err = cudaThreadSynchronize();
-			//err = cudaDeviceSynchronize();
-			//			err=cudaMemcpyFromSymbol(&res,CUDA_FR,sizeof(freq_result)*CUDA_grid_dim);
-			//			err=cudaMemcpyFromSymbol(&resc,CUDA_CC,sizeof(freq_context)*CUDA_grid_dim);
-			//break; //debug
+			CudaCalculateFinishPole<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL, 0, lmStream>>>(CUDA_grid_dim);
 		}
 
-		CudaCalculateFinish<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL>>>(CUDA_grid_dim);
-		//err=cudaThreadSynchronize(); memcpy is synchro itself
+		CudaCalculateFinish<<<(CUDA_grid_dim + CTX_LOCAL - 1) / CTX_LOCAL, CTX_LOCAL, 0, lmStream>>>(CUDA_grid_dim);
 
 		//read results here synchronously
-		handleCudaError(cudaMemcpy(res, pfr, sizeof(freq_result) * CUDA_grid_dim, cudaMemcpyDeviceToHost), "cudaMemcpy", "res");
+		handleCudaError(cudaMemcpyAsync(res, pfr, sizeof(freq_result) * CUDA_grid_dim, cudaMemcpyDeviceToHost, lmStream), "cudaMemcpyAsync", "res");
+		handleCudaError(cudaStreamSynchronize(lmStream), "cudaStreamSynchronize", "lmStream");
 
 		oldFractionDone = fractionDone;
 		LinesWritten = 0;
@@ -1470,6 +1561,11 @@ int CUDAStart(int cudadev, int n_start_from, double freq_start, double freq_end,
 	} /* period loop */
 
 	printf("\n");
+
+	cudaGraphExecDestroy(lmGraphExec);
+	cudaGraphDestroy(lmGraph);
+	cudaFreeHost(h_theEnd);
+	cudaStreamDestroy(lmStream);
 
 	cudaFree(pa);
 	cudaFree(pal);

@@ -42,11 +42,104 @@ __device__ int gauss_errc_shared(freq_context* CUDA_LCC, const int ma)
 	__shared__ short sh_irow[CUDA_BLOCK_DIM], sh_icol[CUDA_BLOCK_DIM];
 	__shared__ short ipiv[DYT_STRIDE];
 	__shared__ double pivinv_s;
-	__shared__ int icol_s, irow_s, err_s;
+	__shared__ int icol_s, irow_s, err_s, chol_fail;
 
-	const double damp = 1 + (*CUDA_LCC).Alamda;
+	const double damp = 1.0 + (*CUDA_LCC).Alamda;
 
-	/* stage the damped normal matrix; covar never touches global memory */
+	/* Fast path: FP64 Cholesky (L * L^T) for SPD damped normal matrix (~6x fewer
+	   FLOPs than full-pivot Gauss-Jordan, zero pivot scans). Falls back to exact
+	   Gauss-Jordan if any diagonal pivot <= 0. */
+	for (int x = mf1 + 1 + tid; x < mf1 * mf1; x += nthreads)
+	{
+		const int j = x / mf1, k = x - j * mf1;
+		if (k == 0 || k > j) continue;
+		double v = (*CUDA_LCC).alpha[x];
+		if (j == k) v *= damp;
+		cov[j * stride + k] = v;
+	}
+	for (int x = 1 + tid; x <= mf; x += nthreads)
+		das[x] = (*CUDA_LCC).beta[x];
+	if (tid == 0) chol_fail = 0;
+	__syncthreads();
+
+	const int wid = tid >> 5, lane = tid & 31, nwarps = nthreads >> 5;
+	for (int k = 1; k <= mf; k++)
+	{
+		if (tid == 0)
+		{
+			const double d = cov[k * stride + k];
+			if (!(d > 0.0) || !isfinite(d))
+			{
+				chol_fail = 1;
+			}
+			else
+			{
+				const double lkk = sqrt(d);
+				cov[k * stride + k] = lkk;
+				pivinv_s = 1.0 / lkk;
+			}
+		}
+		__syncthreads();
+		if (chol_fail) break;
+
+		const double inv_lkk = pivinv_s;
+		for (int i = k + 1 + tid; i <= mf; i += nthreads)
+			cov[i * stride + k] *= inv_lkk;
+		__syncthreads();
+
+		/* Rank-1 trailing update of lower triangle */
+		for (int i = k + 1 + wid; i <= mf; i += nwarps)
+		{
+			const double lik = cov[i * stride + k];
+			double* __restrict__ rowi = cov + i * stride;
+			for (int j = k + 1 + lane; j <= i; j += 32)
+				rowi[j] -= lik * cov[j * stride + k];
+		}
+		__syncthreads();
+	}
+
+	if (!chol_fail)
+	{
+		/* Forward substitution: L * y = beta */
+		for (int k = 1; k <= mf; k++)
+		{
+			if (tid == 0)
+			{
+				const double yk = das[k] / cov[k * stride + k];
+				das[k] = yk;
+				pivinv_s = yk;
+			}
+			__syncthreads();
+			const double yk = pivinv_s;
+			for (int i = k + 1 + tid; i <= mf; i += nthreads)
+				das[i] -= cov[i * stride + k] * yk;
+			__syncthreads();
+		}
+
+		/* Backward substitution: L^T * x = y (column-oriented, coalesced row reads) */
+		for (int k = mf; k >= 1; k--)
+		{
+			if (tid == 0)
+			{
+				const double xk = das[k] / cov[k * stride + k];
+				das[k] = xk;
+				pivinv_s = xk;
+			}
+			__syncthreads();
+			const double xk = pivinv_s;
+			double const* __restrict__ rowk = cov + k * stride;
+			for (int i = 1 + tid; i < k; i += nthreads)
+				das[i] -= rowk[i] * xk;
+			__syncthreads();
+		}
+
+		for (int x = 1 + tid; x <= mf; x += nthreads)
+			(*CUDA_LCC).da[x] = das[x];
+		__syncthreads();
+		return 0;
+	}
+
+	/* Fallback: stage full damped normal matrix and run full-pivot Gauss-Jordan */
 	for (int x = mf1 + 1 + tid; x < mf1 * mf1; x += nthreads)
 	{
 		const int j = x / mf1, k = x - j * mf1;

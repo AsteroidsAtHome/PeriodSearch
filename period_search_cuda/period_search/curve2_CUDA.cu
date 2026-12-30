@@ -33,31 +33,39 @@ __device__ void MrqcofCurve2(freq_context* CUDA_LCC, double* alpha, double beta[
 {
   const int tid = threadIdx.x;
   curve2share* __restrict__ shw = curve2_share_block();
-  double (* __restrict__ T)[DYT_STRIDE] = shw->T;
-  double (* __restrict__ W)[DYT_STRIDE] = shw->W;
+  float (* __restrict__ T)[DYT_STRIDE + 1] = shw->T;
+  float (* __restrict__ W)[DYT_STRIDE + 1] = shw->W;
   double* __restrict__ s2w = shw->s2w;
-  double* __restrict__ dws = shw->dws;
   double* __restrict__ dys = shw->dy;
+  float* __restrict__ s2w_f = shw->s2w_f;
+  float* __restrict__ dws_f = shw->dws_f;
+  float* __restrict__ coef_f = shw->coef_f;
+  float* __restrict__ coef1_f = shw->coef1_f;
 
   const int ma = CUDA_ma;
   const int mfit1 = CUDA_mfit1;
   const int lastone = CUDA_lastone, lastma = CUDA_lastma;
-  double* __restrict__ dytemp = (*CUDA_LCC).dytemp;
+  float* __restrict__ dytemp = (*CUDA_LCC).dytemp;
   double* __restrict__ ytemp = (*CUDA_LCC).ytemp;
 
   const int lnp1base = (*CUDA_LCC).np1;
   const int lnp2base = (*CUDA_LCC).np2;
   const double ave = (*CUDA_LCC).ave;
+  const double inv_ave = inrel ? (1.0 / ave) : 0.0;
   double ltrial_chisq = (*CUDA_LCC).trial_chisq;
 
-  /* both original index variants at once: row L = l - o, column M = m - o,
-     1 <= M <= L <= n, with o = 1 for relative curves (ia[1] == 0: the frozen
-     first parameter is skipped and everything shifts by one) and o = 0
-     otherwise; alpha[L][M] and beta[L] are exactly the entries the old
-     row-by-row loops updated */
   const int o = CUDA_ia[1] ? 0 : 1;
   const int n = lastone - o;
   const int E = n * (n + 1) / 2;
+
+  /* Register-resident accumulators for this thread's assigned triangle entries
+     (E <= 63*64/2 = 2016 -> at most 16 entries per thread for BLOCK_DIM=128)
+     and beta entry (n <= 63 < 128 -> at most 1 entry per thread).
+     Eliminates all per-tile global-memory read-modify-write sweeps of alpha/beta! */
+  double reg_acc[16];
+#pragma unroll
+  for (int s = 0; s < 16; s++) reg_acc[s] = 0.0;
+  double reg_beta = 0.0;
 
   /* this thread's first (L, M) pair of the flattened triangle */
   int L0 = 1, M0 = tid + 1;
@@ -69,43 +77,12 @@ __device__ void MrqcofCurve2(freq_context* CUDA_LCC, double* alpha, double beta[
       int P = lpoints - jp0 + 1;
       if (P > CURVE2_K) P = CURVE2_K;
 
-      /* ---- stage the tile (consecutive threads = consecutive parameters,
-	 coalesced reads); tiles past the end of the lightcurve and the
-	 unused column 0 are zero-filled so they add exact zeros ---- */
-#pragma unroll 1
-      for (int e = tid; e < CURVE2_K * DYT_STRIDE; e += CUDA_BLOCK_DIM)
-	{
-	  const int p = e / DYT_STRIDE;
-	  const int c = e - p * DYT_STRIDE;
-	  double r = 0.0;
-	  if (p < P)
-	    {
-	      const int jp = jp0 + p;
-	      double const* __restrict__ row = dytemp + (size_t)(jp - 1) * DYT_STRIDE;
-	      if (inrel)
-		{
-		  /* renormalization for relative lightcurves, folded in;
-		     same arithmetic as the old in-place pass */
-		  if (c >= 2 && c <= ma)
-		    {
-		      double yytmp = ytemp[jp];
-		      double coef = CUDA_sig[lnp1base + jp] * lpoints / ave;
-		      double coef1 = yytmp / ave;
-		      r = coef * (row[c] - coef1 * (*CUDA_LCC).dave[c]);
-		    }
-		  /* c == 1: the size-scale derivative is explicitly zero */
-		}
-	      else if (c >= 1 && c <= ma)
-		r = row[c];
-	    }
-	  T[p][c] = r;
-	}
-
-      /* ---- per-point scalars ---- */
+      /* ---- per-point scalars computed ONCE per point in FP64 ---- */
       if (tid < CURVE2_K)
 	{
 	  const int p = tid;
 	  double s2wv = 0.0, dyv = 0.0;
+	  float cf = 0.0f, cf1 = 0.0f;
 	  if (p < P)
 	    {
 	      const int jp = jp0 + p;
@@ -113,65 +90,85 @@ __device__ void MrqcofCurve2(freq_context* CUDA_LCC, double* alpha, double beta[
 	      double ymod;
 	      if (inrel)
 		{
-		  double coef = CUDA_sig[lnp1base + jp] * lpoints / ave;
-		  ymod = coef * ytemp[jp];
+		  const double yytmp = ytemp[jp];
+		  const double coef = CUDA_sig[lnp1base + jp] * lpoints * inv_ave;
+		  const double coef1 = yytmp * inv_ave;
+		  ymod = coef * yytmp;
+		  cf = (float)coef;
+		  cf1 = (float)coef1;
 		}
 	      else
 		ymod = ytemp[jp];
-	      double sig2i = 1 / (CUDA_sig[lnp2] * CUDA_sig[lnp2]);
-	      double wght = CUDA_Weight[lnp2];
+	      const double sigv = CUDA_sig[lnp2];
+	      const double sig2i = 1.0 / (sigv * sigv);
+	      const double wght = CUDA_Weight[lnp2];
 	      dyv = CUDA_brightness[lnp2] - ymod;
 	      s2wv = sig2i * wght;
 	    }
 	  s2w[p] = s2wv;
-	  dws[p] = dyv * s2wv;
 	  dys[p] = dyv;
+	  s2w_f[p] = (float)s2wv;
+	  dws_f[p] = (float)(dyv * s2wv);
+	  coef_f[p] = cf;
+	  coef1_f[p] = cf1;
 	}
       __syncthreads();
 
-      /* W[p][l] = T[p][l] * s2w[p], computed once per tile instead of once
-	 per row by every thread (same product, same rounding) */
+      /* ---- stage the FP32 tile (T and W together in one pass!) ---- */
 #pragma unroll 1
       for (int e = tid; e < CURVE2_K * DYT_STRIDE; e += CUDA_BLOCK_DIM)
 	{
 	  const int p = e / DYT_STRIDE;
 	  const int c = e - p * DYT_STRIDE;
-	  W[p][c] = T[p][c] * s2w[p];
+	  float r = 0.0f;
+	  if (p < P)
+	    {
+	      const int jp = jp0 + p;
+	      float const* __restrict__ row = dytemp + (size_t)(jp - 1) * DYT_STRIDE;
+	      if (inrel)
+		{
+		  if (c >= 2 && c <= ma)
+		    {
+		      r = coef_f[p] * (row[c] - coef1_f[p] * (float)(*CUDA_LCC).dave[c]);
+		    }
+		}
+	      else if (c >= 1 && c <= ma)
+		r = row[c];
+	    }
+	  T[p][c] = r;
+	  W[p][c] = r * s2w_f[p];
 	}
       __syncthreads();
 
-      /* ---- rank-K update of the main triangle: flattened and dealt
-	 round-robin to all threads (the old per-row split left most lanes
-	 idle); every entry has exactly one writer and gets the same
-	 alpha + (sum over the tile's points in ascending order) ---- */
+      /* ---- rank-K update of the main triangle in FP32, accumulated into FP64 registers ---- */
       {
 	int Lr = L0, Mr = M0;
+	int slot = 0;
 #pragma unroll 1
-	for (int e = tid; e < E; e += CUDA_BLOCK_DIM)
+	for (int e = tid; e < E; e += CUDA_BLOCK_DIM, slot++)
 	  {
-	    double acc = 0.0;
+	    float acc = 0.0f;
 #pragma unroll
 	    for (int p = 0; p < CURVE2_K; p++)
 	      acc += W[p][Lr + o] * T[p][Mr + o];
-	    alpha[Lr * mfit1 + Mr] = alpha[Lr * mfit1 + Mr] + acc;
+	    reg_acc[slot] += (double)acc;
 
 	    Mr += CUDA_BLOCK_DIM;
 	    while (Mr > Lr) { Mr -= Lr; Lr++; }
 	  }
       }
-      /* the beta rows, spread out instead of all running on thread 0 */
-#pragma unroll 1
-      for (int Lb = tid + 1; Lb <= n; Lb += CUDA_BLOCK_DIM)
+      /* beta row in register (n <= 63 < 128) */
+      if (tid < n)
 	{
-	  double b = 0.0;
+	  const int Lb = tid + 1;
+	  float b = 0.0f;
 #pragma unroll
 	  for (int p = 0; p < CURVE2_K; p++)
-	    b += dws[p] * T[p][Lb + o];
-	  beta[Lb] = beta[Lb] + b;
+	    b += dws_f[p] * T[p][Lb + o];
+	  reg_beta += (double)b;
 	}
 
-      /* ---- gated tail rows (lastone < l <= lastma), j counts gated rows
-	 from n; columns 1..n as above, then the gated columns ---- */
+      /* ---- gated tail rows (lastone < l <= lastma) ---- */
       {
 	int j = n;
 #pragma unroll 1
@@ -183,11 +180,11 @@ __device__ void MrqcofCurve2(freq_context* CUDA_LCC, double* alpha, double beta[
 #pragma unroll 1
 	    for (int Mt = 1 + tid; Mt <= n; Mt += CUDA_BLOCK_DIM)
 	      {
-		double acc = 0.0;
+		float acc = 0.0f;
 #pragma unroll
 		for (int p = 0; p < CURVE2_K; p++)
 		  acc += W[p][l] * T[p][Mt + o];
-		alphrow[Mt] = alphrow[Mt] + acc;
+		alphrow[Mt] = alphrow[Mt] + (double)acc;
 	      }
 	    if (tid == 0)
 	      {
@@ -197,34 +194,47 @@ __device__ void MrqcofCurve2(freq_context* CUDA_LCC, double* alpha, double beta[
 		    if (CUDA_ia[m])
 		      {
 			k++;
-			double acc = 0.0;
+			float acc = 0.0f;
 #pragma unroll
 			for (int p = 0; p < CURVE2_K; p++)
 			  acc += W[p][l] * T[p][m];
-			alphrow[k] = alphrow[k] + acc;
+			alphrow[k] = alphrow[k] + (double)acc;
 		      }
 		  }
-		double b = 0.0;
+		float b = 0.0f;
 #pragma unroll
 		for (int p = 0; p < CURVE2_K; p++)
-		  b += dws[p] * T[p][l];
-		beta[j] = beta[j] + b;
+		  b += dws_f[p] * T[p][l];
+		beta[j] = beta[j] + (double)b;
 	      }
 	  }
       }
 
-      /* chi-square: same per-point terms in the same ascending order */
+      /* chi-square: kept strictly in FP64 */
       if (tid == 0)
 	{
 	  for (int p = 0; p < P; p++)
 	    ltrial_chisq = ltrial_chisq + dys[p] * dys[p] * s2w[p];
 	}
 
-      /* everyone must finish reading the tile before the next one is staged
-	 (np1/np2 below were read by every thread before the first barrier) */
       if (jp0 + CURVE2_K <= lpoints)
 	__syncthreads();
     } /* jp0 */
+
+  /* Flush register-resident alpha & beta accumulators to global memory ONCE per lightcurve */
+  {
+    int Lr = L0, Mr = M0;
+    int slot = 0;
+#pragma unroll 1
+    for (int e = tid; e < E; e += CUDA_BLOCK_DIM, slot++)
+      {
+	alpha[Lr * mfit1 + Mr] = alpha[Lr * mfit1 + Mr] + reg_acc[slot];
+	Mr += CUDA_BLOCK_DIM;
+	while (Mr > Lr) { Mr -= Lr; Lr++; }
+      }
+  }
+  if (tid < n)
+    beta[tid + 1] = beta[tid + 1] + reg_beta;
 
   if (tid == 0)
     {
