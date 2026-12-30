@@ -51,106 +51,102 @@
 
 __device__ void __forceinline__ bright_point_geometry(int lnp,
 	double const* __restrict__ inv,
-	double* __restrict__ po)
+	float* __restrict__ po)
 {
-	double ee_1 = CUDA_ee[lnp * 3 + 0];
-	double ee0_1 = CUDA_ee0[lnp * 3 + 0];
-	double ee_2 = CUDA_ee[lnp * 3 + 1];
-	double ee0_2 = CUDA_ee0[lnp * 3 + 1];
-	double ee_3 = CUDA_ee[lnp * 3 + 2];
-	double ee0_3 = CUDA_ee0[lnp * 3 + 2];
-	double t = CUDA_tim[lnp];
+	const float ee_1 = CUDA_eeF[lnp * 3 + 0];
+	const float ee0_1 = CUDA_ee0F[lnp * 3 + 0];
+	const float ee_2 = CUDA_eeF[lnp * 3 + 1];
+	const float ee0_2 = CUDA_ee0F[lnp * 3 + 1];
+	const float ee_3 = CUDA_eeF[lnp * 3 + 2];
+	const float ee0_3 = CUDA_ee0F[lnp * 3 + 2];
+	const double t = CUDA_tim[lnp];
+	const float tf = (float)t;
 
-	/* ee and ee0 are unit vectors: their dot is mathematically in [-1,1],
-	   but opposition geometry brings it within ~1e-7 of 1.0 and an
-	   out-of-range rounding would poison every frequency with NaN */
-	double alpha = acos(fmin(1.0, fmax(-1.0, ee_1 * ee0_1 + ee_2 * ee0_2 + ee_3 * ee0_3)));
+	/* Precomputed solar phase angle alpha (computed once in FP64 on host) */
+	const float alpha = CUDA_alphaF[lnp];
 
-        /* ee and ee0 are unit vectors, so the dot product is mathematically in
-           [-1, 1] - but for observations near opposition (solar phase ~ 0) it
-           lands within ~1e-7 of 1.0, and a different (equally legal) FMA
-           contraction produced by another compiler/architecture can round it
-           just past 1.0. acos would then return NaN, and a single NaN data
-           point poisons the chi-square of every trial frequency. fmin/fmax
-           pass in-range values through unchanged, so results on healthy
-           inputs are bit-identical. */
-        alpha = acos(fmin(1.0, fmax(-1.0, ee_1 * ee0_1 + ee_2 * ee0_2 + ee_3 * ee0_3)));
 	/* Exp-lin model (const.term=1.) */
-	double f = exp(-alpha / inv[2]);
-	po[22] = 1 + inv[1] * f + inv[3] * alpha;   /* Scale */
-	po[23] = f;                                 /* dphp_1 */
-	po[24] = inv[1] * f * alpha / (inv[2] * inv[2]); /* dphp_2 */
-	po[25] = alpha;                             /* dphp_3 */
+	const float inv1 = (float)inv[1];
+	const float inv2 = (float)inv[2];
+	const float inv3 = (float)inv[3];
+	const float ef = expf(-alpha / inv2);
+	po[22] = 1.0f + inv1 * ef + inv3 * alpha;         /* Scale */
+	po[23] = ef;                                       /* dphp_1 */
+	po[24] = inv1 * ef * alpha / (inv2 * inv2);        /* dphp_2 */
+	po[25] = alpha;                                    /* dphp_3 */
 
-	f = inv[0] * t + CUDA_Phi_0;
-	f = fmod(f, 2 * PI); /* may give little different results than Mikko's */
-	double sf, cf;
-	sincos(f, &sf, &cf);
+	/* Keep phase reduction (omega * t + Phi_0) mod 2*PI strictly in FP64
+	   without invoking slow fmod() */
+	double f = inv[0] * t + CUDA_Phi_0;
+	f -= (2.0 * PI) * floor(f * (1.0 / (2.0 * PI)));
+	float sf, cf;
+	sincosf((float)f, &sf, &cf);
 
 	/* the four nonzero Blmat primitives (set by blmatrix):
 	   inv[7] = Blmat[1][3] = -sin(beta)   inv[8]  = Blmat[3][3] = cos(beta)
 	   inv[9] = Blmat[2][1] = -sin(lambda) inv[10] = Blmat[2][2] = cos(lambda) */
-	double Blmat02 = inv[7], Blmat22 = inv[8], Blmat10 = inv[9], Blmat11 = inv[10];
-	double Blmat00 = Blmat11 * Blmat22;
-	double Blmat01 = Blmat22 * -Blmat10;
-	double msf = -sf;
-	double cbl00 = cf * Blmat00;
-	double sbl10 = sf * Blmat10;
-	double cbl10 = cf * Blmat10;
-	double sbl11 = sf * Blmat11;
-	double cbl11 = cf * Blmat11;
-	double cbl01 = cf * Blmat01;
-	double sbl00 = msf * Blmat00;
-	double sbl01 = msf * Blmat01;
+	const float Blmat02 = (float)inv[7], Blmat22 = (float)inv[8];
+	const float Blmat10 = (float)inv[9], Blmat11 = (float)inv[10];
+	const float Blmat00 = Blmat11 * Blmat22;
+	const float Blmat01 = Blmat22 * -Blmat10;
+	const float msf = -sf;
+	const float cbl00 = cf * Blmat00;
+	const float sbl10 = sf * Blmat10;
+	const float cbl10 = cf * Blmat10;
+	const float sbl11 = sf * Blmat11;
+	const float cbl11 = cf * Blmat11;
+	const float cbl01 = cf * Blmat01;
+	const float sbl00 = msf * Blmat00;
+	const float sbl01 = msf * Blmat01;
 
-	double gde020 = Blmat00 * ee_1 + Blmat01 * ee_2 + Blmat02 * ee_3;
-	double gde120 = Blmat00 * ee0_1 + Blmat01 * ee0_2 + Blmat02 * ee0_3;
+	const float gde020 = Blmat00 * ee_1 + Blmat01 * ee_2 + Blmat02 * ee_3;
+	const float gde120 = Blmat00 * ee0_1 + Blmat01 * ee0_2 + Blmat02 * ee0_3;
 
-	double tmat41 = -cbl01 - sbl11;
-	double tmat51 = -sbl01 - cbl11;
-	double tmat42 = cbl00 + sbl10;
-	double tmat52 = sbl00 + cbl10;
+	const float tmat41 = -cbl01 - sbl11;
+	const float tmat51 = -sbl01 - cbl11;
+	const float tmat42 = cbl00 + sbl10;
+	const float tmat52 = sbl00 + cbl10;
 
-	double gde001 = tmat41 * ee_1 + tmat42 * ee_2;
-	double gde101 = tmat41 * ee0_1 + tmat42 * ee0_2;
-	double gde011 = tmat51 * ee_1 + tmat52 * ee_2;
-	double gde111 = tmat51 * ee0_1 + tmat52 * ee0_2;
+	const float gde001 = tmat41 * ee_1 + tmat42 * ee_2;
+	const float gde101 = tmat41 * ee0_1 + tmat42 * ee0_2;
+	const float gde011 = tmat51 * ee_1 + tmat52 * ee_2;
+	const float gde111 = tmat51 * ee0_1 + tmat52 * ee0_2;
 
-	double tmat01 = cbl00 + sbl10;
-	double tmat11 = sbl00 + cbl10;
-	double tmat02 = cbl01 + sbl11;
-	double tmat12 = sbl01 + cbl11;
-	double tmat03 = cf * Blmat02;
-	double tmat13 = msf * Blmat02;
+	const float tmat01 = cbl00 + sbl10;
+	const float tmat11 = sbl00 + cbl10;
+	const float tmat02 = cbl01 + sbl11;
+	const float tmat12 = sbl01 + cbl11;
+	const float tmat03 = cf * Blmat02;
+	const float tmat13 = msf * Blmat02;
 
-	double ge00 = tmat01 * ee_1 + tmat02 * ee_2 + tmat03 * ee_3;
-	double ge10 = tmat01 * ee0_1 + tmat02 * ee0_2 + tmat03 * ee0_3;
-	double ge01 = tmat11 * ee_1 + tmat12 * ee_2 + tmat13 * ee_3;
-	double ge11 = tmat11 * ee0_1 + tmat12 * ee0_2 + tmat13 * ee0_3;
+	const float ge00 = tmat01 * ee_1 + tmat02 * ee_2 + tmat03 * ee_3;
+	const float ge10 = tmat01 * ee0_1 + tmat02 * ee0_2 + tmat03 * ee0_3;
+	const float ge01 = tmat11 * ee_1 + tmat12 * ee_2 + tmat13 * ee_3;
+	const float ge11 = tmat11 * ee0_1 + tmat12 * ee0_2 + tmat13 * ee0_3;
 
-	double Blmat20 = Blmat11 * -Blmat02;
-	double Blmat21 = Blmat02 * Blmat10;
-	double gde002 = t * ge01;
-	double gde102 = t * ge11;
-	double gde012 = -t * ge00;
-	double gde112 = -t * ge10;
+	const float Blmat20 = Blmat11 * -Blmat02;
+	const float Blmat21 = Blmat02 * Blmat10;
+	const float gde002 = tf * ge01;
+	const float gde102 = tf * ge11;
+	const float gde012 = -tf * ge00;
+	const float gde112 = -tf * ge10;
 
-	double ge02 = Blmat20 * ee_1 + Blmat21 * ee_2 + Blmat22 * ee_3;
-	double ge12 = Blmat20 * ee0_1 + Blmat21 * ee0_2 + Blmat22 * ee0_3;
-	double gde021 = -Blmat21 * ee_1 + Blmat20 * ee_2;
-	double gde121 = -Blmat21 * ee0_1 + Blmat20 * ee0_2;
+	const float ge02 = Blmat20 * ee_1 + Blmat21 * ee_2 + Blmat22 * ee_3;
+	const float ge12 = Blmat20 * ee0_1 + Blmat21 * ee0_2 + Blmat22 * ee0_3;
+	const float gde021 = -Blmat21 * ee_1 + Blmat20 * ee_2;
+	const float gde121 = -Blmat21 * ee0_1 + Blmat20 * ee0_2;
 
-	double tmat31 = sf * Blmat20;
-	double tmat32 = sf * Blmat21;
-	double tmat33 = sf * Blmat22;
-	double tmat21 = cf * -Blmat20;
-	double tmat22 = cf * -Blmat21;
-	double tmat23 = cf * -Blmat22;
+	const float tmat31 = sf * Blmat20;
+	const float tmat32 = sf * Blmat21;
+	const float tmat33 = sf * Blmat22;
+	const float tmat21 = cf * -Blmat20;
+	const float tmat22 = cf * -Blmat21;
+	const float tmat23 = cf * -Blmat22;
 
-	double gde000 = tmat21 * ee_1 + tmat22 * ee_2 + tmat23 * ee_3;
-	double gde100 = tmat21 * ee0_1 + tmat22 * ee0_2 + tmat23 * ee0_3;
-	double gde010 = tmat31 * ee_1 + tmat32 * ee_2 + tmat33 * ee_3;
-	double gde110 = tmat31 * ee0_1 + tmat32 * ee0_2 + tmat33 * ee0_3;
+	const float gde000 = tmat21 * ee_1 + tmat22 * ee_2 + tmat23 * ee_3;
+	const float gde100 = tmat21 * ee0_1 + tmat22 * ee0_2 + tmat23 * ee0_3;
+	const float gde010 = tmat31 * ee_1 + tmat32 * ee_2 + tmat33 * ee_3;
+	const float gde110 = tmat31 * ee0_1 + tmat32 * ee0_2 + tmat33 * ee0_3;
 
 	po[0] = gde000;  po[1] = gde010;  po[2] = gde020;
 	po[3] = gde100;  po[4] = gde110;  po[5] = gde120;
@@ -191,9 +187,14 @@ __device__ void bright_curve1(freq_context* __restrict__ CUDA_LCC,
 	const int lnp0 = (*CUDA_LCC).np;
 	const int iStart = Inrel + 1;        /* absolute lightcurves keep row 1 */
 
-	/* per-curve invariants: shared, not per-thread registers - they would
-	   stay live across the whole point loop */
-	double* __restrict__ inv = mrq_share_block()->b.inv;
+	/* per-curve invariants and staged facet {n0, n1, n2, area} in shared memory */
+	brightshare* __restrict__ bsh = &mrq_share_block()->b;
+	double* __restrict__ inv = bsh->inv;
+	float4* __restrict__ sh_facet = bsh->facet;
+	float4 (* __restrict__ sh_dsph)[4] = bsh->dsph;
+	double const* __restrict__ areap = &CUDA_Area[blockIdx.x * CUDA_Numfac1];
+	const bool use_sh = (nf < BRIGHT_SH_FAC);
+
 	if (tid == 0)
 	{
 		inv[0] = a[nc];          /* omega */
@@ -208,150 +209,261 @@ __device__ void bright_curve1(freq_context* __restrict__ CUDA_LCC,
 		inv[9] = (*CUDA_LCC).Blmat[2][1];
 		inv[10] = (*CUDA_LCC).Blmat[2][2];
 	}
+	if (use_sh)
+	{
+		for (int i = tid + 1; i <= nf; i += CUDA_BLOCK_DIM)
+		{
+			sh_facet[i] = make_float4(
+				CUDA_NorF[i][0], CUDA_NorF[i][1], CUDA_NorF[i][2], (float)areap[i]);
+		}
+	}
 	__syncthreads();
-	const double cl = inv[5], cls = inv[6];
+	const float cl = (float)inv[5], cls = (float)inv[6];
 
-	double const* __restrict__ areap = &CUDA_Area[blockIdx.x * CUDA_Numfac1];
-	double* __restrict__ dytemp = (*CUDA_LCC).dytemp;
+	float* __restrict__ dytemp = (*CUDA_LCC).dytemp;
 	double* __restrict__ ytemp = (*CUDA_LCC).ytemp;
 
 	/* per-thread visible-facet list (local memory, interleaved per thread,
 	   so the same list position is coalesced across a warp) */
 	short incl[MAX_N_FAC];
-	double dbr[MAX_N_FAC];
+	float dbr[MAX_N_FAC];
+	double my_ave = 0.0;
 
 #pragma unroll 1
-	for (int jp = tid + 1; jp <= Lpoints; jp += CUDA_BLOCK_DIM)
+	for (int jp0 = 1; jp0 <= Lpoints; jp0 += CUDA_BLOCK_DIM)
 	{
-		double po[GEOM_PT_SIZE];
-		bright_point_geometry(lnp0 + jp, inv, po);
-
+		const int jp = jp0 + tid;
+		const bool active = (jp <= Lpoints);
 		int cnt = 0;
+		float Scale = 0.0f;
+		float* __restrict__ row = dytemp + (size_t)(jp - 1) * DYT_STRIDE;
+
+		if (active)
+		{
+			float po[GEOM_PT_SIZE];
+			bright_point_geometry(lnp0 + jp, inv, po);
+
 #pragma unroll 4
-		for (int i = 1; i <= nf; i++)
-		{
-			double n0 = CUDA_Nor[i][0], n1 = CUDA_Nor[i][1], n2 = CUDA_Nor[i][2];
-			double lmu = po[16] * n0 + po[17] * n1 + po[18] * n2;
-			double lmu0 = po[19] * n0 + po[20] * n1 + po[21] * n2;
-			if ((lmu > TINY) && (lmu0 > TINY))
-				incl[cnt++] = (short)i;
-		}
-
-		double br = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0;
-#pragma unroll 1
-		for (int c = 0; c < cnt; c++)
-		{
-			const int i = incl[c];
-			/* divergent facet index: global copy, not the constant bank */
-			double n0 = CUDA_NorG[i][0], n1 = CUDA_NorG[i][1], n2 = CUDA_NorG[i][2];
-			double ar = areap[i];
-			double lmu = po[16] * n0 + po[17] * n1 + po[18] * n2;
-			double lmu0 = po[19] * n0 + po[20] * n1 + po[21] * n2;
-
-			double dnom = lmu + lmu0;
-			double s = lmu * lmu0 * (cl + cls / dnom);
-			br += ar * s;
-			dbr[c] = ar * s;   /* == (Darea*s) * g : the Dg fold, see above */
-			double lmu0_dnom = lmu0 / dnom;
-			double dsmu = cls * (lmu0_dnom * lmu0_dnom) + cl * lmu0;
-			double lmu_dnom = lmu / dnom;
-			double dsmu0 = cls * (lmu_dnom * lmu_dnom) + cl * lmu;
-
-			double sum1 = n0 * po[0] + n1 * po[1] + n2 * po[2];
-			double sum10 = n0 * po[3] + n1 * po[4] + n2 * po[5];
-			double sum2 = n0 * po[6] + n1 * po[7] + n2 * po[8];
-			double sum20 = n0 * po[9] + n1 * po[10] + n2 * po[11];
-			double sum3 = n0 * po[12] + n1 * po[13];
-			double sum30 = n0 * po[14] + n1 * po[15];
-
-			t1 += ar * (dsmu * sum1 + dsmu0 * sum10);
-			t2 += ar * (dsmu * sum2 + dsmu0 * sum20);
-			t3 += ar * (dsmu * sum3 + dsmu0 * sum30);
-			t4 += lmu * lmu0 * ar;
-			t5 += ar * lmu * lmu0 / (lmu + lmu0);
-		}
-
-		const double Scale = po[22];
-		double* __restrict__ row = dytemp + (size_t)(jp - 1) * DYT_STRIDE;
-
-		/* Ders. of brightness w.r.t. rotation parameters */
-		row[nshape + 1] = Scale * t1;
-		row[nshape + 2] = Scale * t2;
-		row[nshape + 3] = Scale * t3;
-		/* Ders. of br. w.r.t. phase function params. */
-		row[nc + 1] = br * po[23];
-		row[nc + 2] = br * po[24];
-		row[nc + 3] = br * po[25];
-		/* Ders. of br. w.r.t. cl, cls */
-		row[ma - 1] = Scale * t4 * cl;
-		row[ma] = Scale * t5;
-		/* Scaled brightness */
-		ytemp[jp] = br * Scale;
-
-		/* Derivatives of brightness w.r.t. the shape coefficients: BRIGHT_GB
-		   columns per pass over the visible-facet list. Up to BRIGHT_GB - 1
-		   columns past nshape are read (inside the Dsph row) but not stored. */
-		if (cnt)
-		{
-#pragma unroll 1
-			for (int i0 = iStart; i0 <= nshape; i0 += BRIGHT_GB)
+			for (int i = 1; i <= nf; i++)
 			{
-				double t[BRIGHT_GB];
+				const float n0 = CUDA_NorF[i][0], n1 = CUDA_NorF[i][1], n2 = CUDA_NorF[i][2];
+				const float lmu = po[16] * n0 + po[17] * n1 + po[18] * n2;
+				const float lmu0 = po[19] * n0 + po[20] * n1 + po[21] * n2;
+				if ((lmu > (float)TINY) && (lmu0 > (float)TINY))
+					incl[cnt++] = (short)i;
+			}
+
+			float br = 0.0f;
+			float t1 = 0.0f, t2 = 0.0f, t3 = 0.0f, t4 = 0.0f, t5 = 0.0f;
+#pragma unroll 1
+			for (int c = 0; c < cnt; c++)
+			{
+				const int i = incl[c];
+				float n0, n1, n2, ar;
+				if (use_sh)
 				{
-					const double w = dbr[0];
-					double const* __restrict__ r = &CUDA_Dsph[incl[0]][i0];
+					const float4 f4 = sh_facet[i];
+					n0 = f4.x; n1 = f4.y; n2 = f4.z; ar = f4.w;
+				}
+				else
+				{
+					n0 = CUDA_NorGF[i][0]; n1 = CUDA_NorGF[i][1]; n2 = CUDA_NorGF[i][2];
+					ar = (float)areap[i];
+				}
+				const float lmu = po[16] * n0 + po[17] * n1 + po[18] * n2;
+				const float lmu0 = po[19] * n0 + po[20] * n1 + po[21] * n2;
+
+				const float inv_dnom = 1.0f / (lmu + lmu0);
+				const float lmu_lmu0 = lmu * lmu0;
+				const float lmu_lmu0_ar = lmu_lmu0 * ar;
+				const float s_ar = lmu_lmu0_ar * (cl + cls * inv_dnom);
+				br += s_ar;
+				dbr[c] = s_ar;     /* == (Darea*s) * g : the Dg fold, see above */
+				const float lmu0_dnom = lmu0 * inv_dnom;
+				const float dsmu = cls * (lmu0_dnom * lmu0_dnom) + cl * lmu0;
+				const float lmu_dnom = lmu * inv_dnom;
+				const float dsmu0 = cls * (lmu_dnom * lmu_dnom) + cl * lmu;
+
+				const float sum1 = n0 * po[0] + n1 * po[1] + n2 * po[2];
+				const float sum10 = n0 * po[3] + n1 * po[4] + n2 * po[5];
+				const float sum2 = n0 * po[6] + n1 * po[7] + n2 * po[8];
+				const float sum20 = n0 * po[9] + n1 * po[10] + n2 * po[11];
+				const float sum3 = n0 * po[12] + n1 * po[13];
+				const float sum30 = n0 * po[14] + n1 * po[15];
+
+				t1 += ar * (dsmu * sum1 + dsmu0 * sum10);
+				t2 += ar * (dsmu * sum2 + dsmu0 * sum20);
+				t3 += ar * (dsmu * sum3 + dsmu0 * sum30);
+				t4 += lmu_lmu0_ar;
+				t5 += lmu_lmu0_ar * inv_dnom;
+			}
+
+			Scale = po[22];
+			const float brf = br;
+
+			/* Ders. of brightness w.r.t. rotation parameters */
+			row[nshape + 1] = Scale * t1;
+			row[nshape + 2] = Scale * t2;
+			row[nshape + 3] = Scale * t3;
+			/* Ders. of br. w.r.t. phase function params. */
+			row[nc + 1] = brf * po[23];
+			row[nc + 2] = brf * po[24];
+			row[nc + 3] = brf * po[25];
+			/* Ders. of br. w.r.t. cl, cls */
+			row[ma - 1] = Scale * t4 * cl;
+			row[ma] = Scale * t5;
+			/* Scaled brightness (kept in FP64 for residual/chisq accuracy) */
+			const double yt = (double)br * (double)Scale;
+			ytemp[jp] = yt;
+			if (Inrel == 1) my_ave += yt;
+
+			if (!cnt)
+			{
+				for (int l = iStart; l <= nshape; l++)
+					row[l] = 0.0f;
+			}
+		}
+
+		/* Derivatives of brightness w.r.t. the shape coefficients:
+		   When nf < BRIGHT_SH_FAC, cooperatively stage each 16-col slice of CUDA_DsphF
+		   into shared memory so divergent per-thread incl[j] gathers hit SMEM at full
+		   bandwidth instead of thrashing L1/L2! */
+		if (use_sh)
+		{
+			const int total_f4 = nf * 4;
+#pragma unroll 1
+			for (int i0 = 0; i0 <= nshape; i0 += BRIGHT_GB)
+			{
+				for (int idx = tid; idx < total_f4; idx += CUDA_BLOCK_DIM)
+				{
+					const int fac = (idx >> 2) + 1;
+					const int q = idx & 3;
+					float4 const* __restrict__ src4 = reinterpret_cast<float4 const*>(&CUDA_DsphF[fac][i0]);
+					sh_dsph[fac][q] = __ldg(&src4[q]);
+				}
+				__syncthreads();
+
+				if (active && cnt)
+				{
+					float t[BRIGHT_GB];
+					{
+						const float w = dbr[0];
+						const int fi = incl[0];
+						const float4 v0 = sh_dsph[fi][0];
+						const float4 v1 = sh_dsph[fi][1];
+						const float4 v2 = sh_dsph[fi][2];
+						const float4 v3 = sh_dsph[fi][3];
+						t[0] = w * v0.x; t[1] = w * v0.y; t[2] = w * v0.z; t[3] = w * v0.w;
+						t[4] = w * v1.x; t[5] = w * v1.y; t[6] = w * v1.z; t[7] = w * v1.w;
+						t[8] = w * v2.x; t[9] = w * v2.y; t[10] = w * v2.z; t[11] = w * v2.w;
+						t[12] = w * v3.x; t[13] = w * v3.y; t[14] = w * v3.z; t[15] = w * v3.w;
+					}
+#pragma unroll 1
+					for (int j = 1; j < cnt; j++)
+					{
+						const float w = dbr[j];
+						const int fi = incl[j];
+						const float4 v0 = sh_dsph[fi][0];
+						const float4 v1 = sh_dsph[fi][1];
+						const float4 v2 = sh_dsph[fi][2];
+						const float4 v3 = sh_dsph[fi][3];
+						t[0] += w * v0.x; t[1] += w * v0.y; t[2] += w * v0.z; t[3] += w * v0.w;
+						t[4] += w * v1.x; t[5] += w * v1.y; t[6] += w * v1.z; t[7] += w * v1.w;
+						t[8] += w * v2.x; t[9] += w * v2.y; t[10] += w * v2.z; t[11] += w * v2.w;
+						t[12] += w * v3.x; t[13] += w * v3.y; t[14] += w * v3.z; t[15] += w * v3.w;
+					}
 #pragma unroll
 					for (int b = 0; b < BRIGHT_GB; b++)
-						t[b] = w * r[b];
+					{
+						const int idx = i0 + b;
+						if (idx >= iStart && idx <= nshape)
+							row[idx] = Scale * t[b];
+					}
+				}
+				__syncthreads();
+			}
+		}
+		else if (active && cnt)
+		{
+#pragma unroll 1
+			for (int i0 = 0; i0 <= nshape; i0 += BRIGHT_GB)
+			{
+				float t[BRIGHT_GB];
+				{
+					const float w = dbr[0];
+					float4 const* __restrict__ r4 = reinterpret_cast<float4 const*>(&CUDA_DsphF[incl[0]][i0]);
+					const float4 v0 = __ldg(&r4[0]);
+					const float4 v1 = __ldg(&r4[1]);
+					const float4 v2 = __ldg(&r4[2]);
+					const float4 v3 = __ldg(&r4[3]);
+					t[0] = w * v0.x; t[1] = w * v0.y; t[2] = w * v0.z; t[3] = w * v0.w;
+					t[4] = w * v1.x; t[5] = w * v1.y; t[6] = w * v1.z; t[7] = w * v1.w;
+					t[8] = w * v2.x; t[9] = w * v2.y; t[10] = w * v2.z; t[11] = w * v2.w;
+					t[12] = w * v3.x; t[13] = w * v3.y; t[14] = w * v3.z; t[15] = w * v3.w;
 				}
 #pragma unroll 1
 				for (int j = 1; j < cnt; j++)
 				{
-					const double w = dbr[j];
-					double const* __restrict__ r = &CUDA_Dsph[incl[j]][i0];
-#pragma unroll
-					for (int b = 0; b < BRIGHT_GB; b++)
-						t[b] += w * r[b];
+					const float w = dbr[j];
+					float4 const* __restrict__ r4 = reinterpret_cast<float4 const*>(&CUDA_DsphF[incl[j]][i0]);
+					const float4 v0 = __ldg(&r4[0]);
+					const float4 v1 = __ldg(&r4[1]);
+					const float4 v2 = __ldg(&r4[2]);
+					const float4 v3 = __ldg(&r4[3]);
+					t[0] += w * v0.x; t[1] += w * v0.y; t[2] += w * v0.z; t[3] += w * v0.w;
+					t[4] += w * v1.x; t[5] += w * v1.y; t[6] += w * v1.z; t[7] += w * v1.w;
+					t[8] += w * v2.x; t[9] += w * v2.y; t[10] += w * v2.z; t[11] += w * v2.w;
+					t[12] += w * v3.x; t[13] += w * v3.y; t[14] += w * v3.z; t[15] += w * v3.w;
 				}
 #pragma unroll
 				for (int b = 0; b < BRIGHT_GB; b++)
-					if (i0 + b <= nshape)
-						row[i0 + b] = Scale * t[b];
+				{
+					const int idx = i0 + b;
+					if (idx >= iStart && idx <= nshape)
+						row[idx] = Scale * t[b];
+				}
 			}
 		}
-		else
-		{
-			for (int l = iStart; l <= nshape; l++)
-				row[l] = 0;
-		}
-	} /* jp */
+	} /* jp0 */
 
 	/* every thread has read np and written its dytemp/ytemp rows */
 	__syncthreads();
 
 	if (Inrel == 1)
 	{
-		/* column sums over the points in point order: the same sums (and
-		   summation order) the per-lane accumulators of the warp version
-		   produced */
-		for (int l = tid + 2; l <= ma; l += CUDA_BLOCK_DIM)
+		/* Parallel 128-thread reduction of ave (in FP64) using bsh->wcA */
+		double wsum = my_ave;
+#pragma unroll
+		for (int off = 16; off > 0; off >>= 1)
+			wsum += __shfl_xor_sync(0xffffffff, wsum, off);
+		if ((tid & 31) == 0)
+			bsh->wcA[tid >> 5] = wsum;
+		__syncthreads();
+		if (tid == 0)
 		{
-			double s = 0;
-			double const* __restrict__ col = dytemp + l;
-			for (int jp = 0; jp < Lpoints; jp++)
-				s += col[(size_t)jp * DYT_STRIDE];
-			(*CUDA_LCC).dave[l] = s;
-		}
-	}
-	if (tid == 0)
-	{
-		(*CUDA_LCC).np = lnp0 + Lpoints;
-		if (Inrel == 1)
-		{
-			double lave = 0;
-			for (int jp = 1; jp <= Lpoints; jp++)
-				lave += ytemp[jp];
+			double lave = 0.0;
+			for (int w = 0; w < (CUDA_BLOCK_DIM >> 5); w++)
+				lave += bsh->wcA[w];
 			(*CUDA_LCC).ave = lave;
 		}
+
+		/* Parallel 2-threads-per-column reduction of dave[2..ma] (all 128 threads active,
+		   100% coalesced reads of dytemp, FP32 inner sum accumulated into FP64) */
+		const int col_idx = tid & 63;
+		const int half = tid >> 6;
+		float s = 0.0f;
+		if (col_idx >= 2 && col_idx <= ma)
+		{
+			float const* __restrict__ col = dytemp + col_idx;
+			for (int jp = half; jp < Lpoints; jp += 2)
+				s += col[(size_t)jp * DYT_STRIDE];
+		}
+		float* __restrict__ sh_dave = reinterpret_cast<float*>(bsh->facet);
+		if (half == 1) sh_dave[col_idx] = s;
+		__syncthreads();
+		if (half == 0 && col_idx >= 2 && col_idx <= ma)
+			(*CUDA_LCC).dave[col_idx] = (double)s + (double)sh_dave[col_idx];
 	}
+	if (tid == 0)
+		(*CUDA_LCC).np = lnp0 + Lpoints;
 }

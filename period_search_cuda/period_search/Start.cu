@@ -209,7 +209,7 @@ __global__ void CudaCalculateIter1Mrqcof1Matrix(const int lpoints)
 	mrqcof_matrix(CUDA_LCC, (*CUDA_LCC).cg, lpoints);
 }
 
-__global__ void CudaCalculateIter1Mrqcof1Curve1(const int inrel, const int lpoints)
+__global__ __launch_bounds__(CUDA_BLOCK_DIM, 4) void CudaCalculateIter1Mrqcof1Curve1(const int inrel, const int lpoints)
 {
 	const auto CUDA_LCC = &CUDA_CC[blockIdx.x];
 
@@ -274,7 +274,7 @@ __global__ void CudaCalculateIter1Mrqcof2Matrix(const int lpoints)
 	mrqcof_matrix(CUDA_LCC, (*CUDA_LCC).atry, lpoints);
 }
 
-__global__ void CudaCalculateIter1Mrqcof2Curve1(const int inrel, const int lpoints)
+__global__ __launch_bounds__(CUDA_BLOCK_DIM, 4) void CudaCalculateIter1Mrqcof2Curve1(const int inrel, const int lpoints)
 {
 	const auto CUDA_LCC = &CUDA_CC[blockIdx.x];
 
