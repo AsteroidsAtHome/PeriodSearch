@@ -1,3 +1,5 @@
+#include <cstddef>
+#include <cstring>
 #include "globals.h"
 #include <immintrin.h>
 #include "CalcStrategyFma.hpp"
@@ -6,44 +8,37 @@
 #if defined(__GNUC__)
 __attribute__((target("avx,fma")))
 #endif
-
 /**
- * @brief Computes the convexity regularization function.
+ * @brief Computes the convexity regularization function using compact Dsph directly.
  *
- * This function calculates the convexity regularization function, updating the global variables `ymod` and `dyda` based on the given parameters and the global data.
- *
- * @param nc An integer representing the current coefficient index.
- * @param ma An integer representing the number of coefficients.
- * @param gl A reference to a globals structure containing necessary global data.
- *
- * @note The function modifies the global variables `ymod` and `dyda`.
- *
- * @date 8.11.2006
+ * Uses Area[i] * Dsph[i][j] = Darea[i] * Dg[i][j] to avoid materializing gl_in.Dg.
  */
-void CalcStrategyFma::conv(const int nc, const int ma, globals &gl)
+void CalcStrategyFma::conv(const int nc, const int ma, globals& gl_in)
 {
-	gl.ymod = 0;
+	ensure_dsph_compact();
 
-    for (auto j = 1; j <= ma; j++)
-    {
-        gl.dyda[j] = 0;
-    }
+	gl_in.ymod = 0.0;
+	const int ma_pad = (ma + 7) & ~7;
+	std::memset(gl_in.dyda, 0, static_cast<std::size_t>(ma_pad) * sizeof(double));
 
-    for (auto i = 0; i < Numfac; i++)
-    {
-		gl.ymod += gl.Area[i] * gl.Nor[nc - 1][i];
-        __m256d avx_Darea = _mm256_set1_pd(gl.Darea[i]);
-        __m256d avx_Nor = _mm256_set1_pd(gl.Nor[nc - 1][i]);
-        double *Dg_row = gl.Dg[i];
+	const int stride = dsph_stride;
+	const double* dsph_base = dsph_compact.data();
+	const double* nor_row = gl_in.Nor[nc - 1];
 
-        for (auto j = 0; j < Ncoef; j += 4)
-        {
-            __m256d avx_dres = _mm256_load_pd(&gl.dyda[j]);
-            __m256d avx_Dg = _mm256_load_pd(&Dg_row[j]);
+	for (int i = 0; i < Numfac; i++)
+	{
+		const double w = gl_in.Area[i] * nor_row[i];
+		gl_in.ymod += w;
 
-            avx_dres = _mm256_fmadd_pd(_mm256_mul_pd(avx_Darea, avx_Dg), avx_Nor, avx_dres);
+		const __m256d avx_w = _mm256_set1_pd(w);
+		const double* dsph_row = dsph_base + static_cast<std::size_t>(i) * stride;
 
-            _mm256_store_pd(&gl.dyda[j], avx_dres);
-        }
-    }
+		for (int j = 0; j < Ncoef; j += 4)
+		{
+			__m256d avx_dres = _mm256_load_pd(&gl_in.dyda[j]);
+			const __m256d avx_dsph = _mm256_load_pd(dsph_row + j);
+			avx_dres = _mm256_fmadd_pd(avx_w, avx_dsph, avx_dres);
+			_mm256_store_pd(&gl_in.dyda[j], avx_dres);
+		}
+	}
 }
