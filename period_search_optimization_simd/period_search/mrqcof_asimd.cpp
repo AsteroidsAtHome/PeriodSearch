@@ -211,17 +211,15 @@ void CalcStrategyAsimd::mrqcof(std::vector<std::vector<double>>& x1, std::vector
                         if (absolute)
                         {
                             arow[0] += wt * d0; //m=0
-                            for (m = 1, k = 1; m <= lastone; m += 2, k += 2)
+                            for (m = 1, k = 1; m + 1 <= lastone; m += 2, k += 2)
                                 vst1q_f64(&arow[k], vmlaq_f64(vld1q_f64(&arow[k]), avx_wt, vld1q_f64(&dyda[m])));
-                            k = 1 + lastone;
                         }
                         else
                         {
-                            for (m = 1, k = 0; m <= lastone; m += 2, k += 2)
+                            for (m = 1, k = 0; m + 1 <= lastone; m += 2, k += 2)
                                 vst1q_f64(&arow[k], vmlaq_f64(vld1q_f64(&arow[k]), avx_wt, vld1q_f64(&dyda[m])));
-                            k = lastone;
                         }
-                        for (m = lastone + 1; m <= l; m++)
+                        for (; m <= l; m++)
                             if (ia[m])
                             {
                                 arow[k] += wt * dyda[m];

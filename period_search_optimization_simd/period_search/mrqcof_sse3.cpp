@@ -217,17 +217,15 @@ void CalcStrategySse3::mrqcof(std::vector<std::vector<double>>& x1, std::vector<
                         if (absolute)
                         {
                             arow[0] += wt * d0; //m=0
-                            for (m = 1, k = 1; m <= lastone; m += 2, k += 2)
+                            for (m = 1, k = 1; m + 1 <= lastone; m += 2, k += 2)
                                 _mm_storeu_pd(&arow[k], _mm_add_pd(_mm_loadu_pd(&arow[k]), _mm_mul_pd(avx_wt, _mm_loadu_pd(&dyda[m]))));
-                            k = 1 + lastone;
                         }
                         else
                         {
-                            for (m = 1, k = 0; m <= lastone; m += 2, k += 2)
+                            for (m = 1, k = 0; m + 1 <= lastone; m += 2, k += 2)
                                 _mm_store_pd(&arow[k], _mm_add_pd(_mm_load_pd(&arow[k]), _mm_mul_pd(avx_wt, _mm_loadu_pd(&dyda[m]))));
-                            k = lastone;
                         }
-                        for (m = lastone + 1; m <= l; m++)
+                        for (; m <= l; m++)
                             if (ia[m])
                             {
                                 arow[k] += wt * dyda[m];

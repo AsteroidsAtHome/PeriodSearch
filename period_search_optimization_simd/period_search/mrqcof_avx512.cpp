@@ -213,17 +213,15 @@ void CalcStrategyAvx512::mrqcof(std::vector<std::vector<double>>& x1, std::vecto
                         if (absolute)
                         {
                             arow[0] += wt * d0; //m=0
-                            for (m = 1, k = 1; m <= lastone; m += 8, k += 8)
+                            for (m = 1, k = 1; m + 7 <= lastone; m += 8, k += 8)
                                 _mm512_storeu_pd(&arow[k], _mm512_fmadd_pd(avx_wt, _mm512_loadu_pd(&dyda[m]), _mm512_loadu_pd(&arow[k])));
-                            k = 1 + lastone;
                         }
                         else
                         {
-                            for (m = 1, k = 0; m <= lastone; m += 8, k += 8)
+                            for (m = 1, k = 0; m + 7 <= lastone; m += 8, k += 8)
                                 _mm512_store_pd(&arow[k], _mm512_fmadd_pd(avx_wt, _mm512_loadu_pd(&dyda[m]), _mm512_load_pd(&arow[k])));
-                            k = lastone;
                         }
-                        for (m = lastone + 1; m <= l; m++)
+                        for (; m <= l; m++)
                             if (ia[m])
                             {
                                 arow[k] += wt * dyda[m];
